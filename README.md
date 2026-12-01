@@ -32,6 +32,12 @@ python3 build.py
 
 `dist/anki-atlas.ankiaddon` is for installing directly from a local file; `dist/anki-atlas-ankiweb.ankiaddon` omits `manifest.json` for AnkiWeb uploads.
 
+## Support & More Add-ons
+
+- **Bug reports:** [GitHub Issues](https://github.com/wheresmydong/anki-atlas/issues)
+- **Support development:** [Ko-fi](https://ko-fi.com/wheresmydong)
+- **More add-ons:** [Backdrop Video](https://ankiweb.net/shared/info/112379335) · [Loadout](https://ankiweb.net/shared/info/566866599) · [Read Aloud](https://ankiweb.net/shared/info/1227298382) · [GitHub](https://github.com/wheresmydong)
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

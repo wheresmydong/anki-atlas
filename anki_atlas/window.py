@@ -24,6 +24,12 @@ from .taxonomy import (
 )
 
 _ADDON_PKG = __package__ or "anki_atlas"
+OTHER_ADDONS = [
+    ("Backdrop Video", "https://ankiweb.net/shared/info/112379335", "Soft video or live stream behind your cards"),
+    ("Loadout", "https://ankiweb.net/shared/info/566866599", "Sync add-ons and settings across computers"),
+    ("Read Aloud", "https://ankiweb.net/shared/info/1227298382", "Highlight card text and press V to hear it"),
+]
+DONATE_URL = "https://ko-fi.com/wheresmydong"
 _WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _BODY_RE = re.compile(r"<body[^>]*>(.*)</body>", re.DOTALL | re.IGNORECASE)
 _SCRIPT_SRC_RE = re.compile(r'<script[^>]+src=["\'][^"\']+["\'][^>]*>\s*</script>', re.IGNORECASE)
@@ -816,6 +822,8 @@ def create_atlas_window(mw: Any) -> Any:
             elif cmd == "atlas:refresh":
                 clear_cache()
                 self._load_graph(self._deck_filter, self._exam_scope, force=True)
+            elif cmd == "atlas:more":
+                self._open_more_menu()
             elif cmd.startswith("atlas:browser:"):
                 query = cmd.split(":", 2)[2].strip()
                 if query:
@@ -911,6 +919,17 @@ def create_atlas_window(mw: Any) -> Any:
                 if allowed:
                     self._cfg.update(allowed)
                     _save_config(self._mw, allowed)
+
+        def _open_more_menu(self) -> None:
+            from aqt.qt import QCursor, QMenu
+            from aqt.utils import openLink
+
+            menu = QMenu(self)
+            for name, url, desc in OTHER_ADDONS:
+                menu.addAction(f"{name} — {desc}").triggered.connect(lambda _=False, u=url: openLink(u))
+            menu.addSeparator()
+            menu.addAction("Support / Donate (Ko-fi)…").triggered.connect(lambda _=False: openLink(DONATE_URL))
+            menu.exec(QCursor.pos())
 
         def closeEvent(self, event: Any) -> None:
             _save_config(

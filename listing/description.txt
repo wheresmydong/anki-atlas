@@ -1,41 +1,41 @@
 **Turn your Anki tags and decks into an interactive 3D knowledge constellation and visual Mastery Grid.** See how topics connect across subjects, spot unfinished areas at a glance, search down to your deepest tags and card text, and launch focused Browser searches or cram sessions without touching your scheduling. Completely offline and read-only.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/0-constellation-hero.png" width="640" alt="3D Knowledge Constellation showing glowing subject clusters and cross-topic links">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/0-constellation-hero.png" width="640" alt="3D Knowledge Constellation showing glowing subject clusters and cross-topic links">
 
 ## What it does
 
 - **Explore connections & trace pathways in 2D and 3D.** See cards tagged across multiple topics (solid bridges) and local offline text similarity (dashed concept links), isolate any cluster, or trace step-by-step pathways between two subjects and build a Cram Deck straight from that path.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/0b-pathway-connections.png" width="640" alt="Tracing a 3D shortest connection pathway between Heart Failure and Vitamin D with shared bridges">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/0b-pathway-connections.png" width="640" alt="Tracing a 3D shortest connection pathway between Heart Failure and Vitamin D with shared bridges">
 
 - **See the big picture in Grid view.** Switch anytime to Grid view: every subject or top-level tag shows a breakdown of mature, young, new, and suspended cards alongside color-coded subtopic blocks, so yellow gaps jump right off the screen.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/1-mastery-grid-overview.png" width="640" alt="Mastery Grid overview in Anki colors showing learned vs. suspended topics across subjects">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/1-mastery-grid-overview.png" width="640" alt="Mastery Grid overview in Anki colors showing learned vs. suspended topics across subjects">
 
 - **Drill down without getting lost.** Click any block or node to inspect subtopics: one click for **Open Gaps**, one click for a non-rescheduling **Cram Deck**, quiet links for weak cards or high-yield gaps, and an expandable **Where missing cards live** breakdown.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/2-drilldown-and-inspector.png" width="640" alt="Drilled-in Cardiology view and calm two-button Topic Inspector">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/2-drilldown-and-inspector.png" width="640" alt="Drilled-in Cardiology view and calm two-button Topic Inspector">
 
 - **Search deep tags and card text together.** Press `/` and type any keyword to search across topic folders, deep nested tags (Level 4+), and card text at the same time — then jump straight to the topic or open those exact cards in the Browser.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/3-live-deep-search.png" width="640" alt="Live search matching deep Level 4 tags, topics, and cards simultaneously">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/3-live-deep-search.png" width="640" alt="Live search matching deep Level 4 tags, topics, and cards simultaneously">
 
 - **Combine multiple tags or subdecks.** Open **Highlight Tags** and check more than one tag or subdeck together to spotlight matching topics across your map and open combined `OR` queries in the Browser.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/4-multi-tag-highlight.png" width="640" alt="Multi-select Highlight Tags checkbox menu highlighting matching topics">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/4-multi-tag-highlight.png" width="640" alt="Multi-select Highlight Tags checkbox menu highlighting matching topics">
 
 ## Works with any deck
 
 - **Nested tags (`::`), flat tags, or subdecks.** Automatically maps your tag tree (languages, computer science, law, sciences, personal study decks) and detects cross-cutting tags as checkboxes in **Highlight Tags**.
 - **AnKing Step 1 & Step 2 built in.** Automatically organizes `#AK_Step1_v12` First Aid and `#AK_Step2_v12` Subjects across Step 1, Step 2, or unified All views, with optional resource checkboxes for Pathoma, Sketchy, Boards & Beyond, UWorld, AMBOSS, Bootcamp, and Pixorize.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/6-non-anking-nested-tags.png" width="640" alt="Universal nested-tag support on a non-medical deck with auto-detected tag filters">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/6-non-anking-nested-tags.png" width="640" alt="Universal nested-tag support on a non-medical deck with auto-detected tag filters">
 
 ## Accessible colors
 
 - **Anki colors + Colorblind mode (`CB`).** Uses Anki's card-state colors (dark green mature, light green young, blue new, yellow suspended) with a one-click Okabe-Ito colorblind-safe mode that updates tiles, graph nodes, inspector indicators, and the bottom legend together.
 
-<img src="https://raw.githubusercontent.com/wilsondong41/anki-atlas/main/listing/7-colorblind-mode.png" width="640" alt="Okabe-Ito colorblind mode updating tiles, dock dots, and bottom legend together">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/7-colorblind-mode.png" width="640" alt="Okabe-Ito colorblind mode updating tiles, dock dots, and bottom legend together">
 
 ## Getting started
 
@@ -49,6 +49,11 @@
 - **Strictly read-only on your cards.** Atlas never edits your notes, tags, or review history. **Cram Deck** builds a separate non-rescheduling filtered deck (`resched=False`) and brings Anki's main window forward to study it.
 - **Three clean levels on the map, deep tags one click inside.** The overview stays fast and readable at Levels 1–3, while clicking any leaf topic reveals **Specific Tags Inside** (Level 4+) and search hits everything.
 
+## Support & More Add-ons
+
+- **Support development:** If Anki Atlas helps your study sessions, you can tip on [Ko-fi](https://ko-fi.com/wheresmydong) (also under the `♡` button in Atlas).
+- **My other add-ons:** [Backdrop Video](https://ankiweb.net/shared/info/112379335) (blurred video or side-by-side split pane while studying) · [Loadout](https://ankiweb.net/shared/info/566866599) (sync add-ons & settings across computers) · [Read Aloud](https://ankiweb.net/shared/info/1227298382) (highlight text & press V to hear it) · [GitHub](https://github.com/wheresmydong)
+
 **COMPLETELY VIBED CODED WITH CLAUDE AI, THE GOAT.**
 
-**This is a beta.** Setups and tag trees vary a lot. If something looks off or doesn't map your deck cleanly, please report it on [GitHub Issues](https://github.com/wilsondong41/anki-atlas/issues) rather than leaving a low rating so I can fix it.
+**This is a beta.** Setups and tag trees vary a lot. If something looks off or doesn't map your deck cleanly, please report it on [GitHub Issues](https://github.com/wheresmydong/anki-atlas/issues) rather than leaving a low rating so I can fix it.

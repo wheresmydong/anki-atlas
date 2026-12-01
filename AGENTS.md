@@ -2,7 +2,7 @@
 
 What it is: offline, strictly read-only Anki add-on that renders an interactive Mastery Grid + 2D/3D Knowledge Map of learned progress, deep subtags, cross-topic connections, and suspended/weak gaps across any hierarchical `::` tag tree, flat tag set, or subdeck structure (with built-in Step 1 / Step 2 subject mapping and overlays for AnKing).
 
-Status (2026-11-25): **1.0.0** packaged in `dist/`, installed on Mac at `~/Library/Application Support/Anki2/addons21/anki_atlas`, and published to public GitHub + release `v1.0.0` at `wilsondong41/anki-atlas`. Pending AnkiWeb upload by user.
+Status (2026-12-01): **1.0.1** live on AnkiWeb (**1177080378**, `https://ankiweb.net/shared/info/1177080378`), installed on Mac at `~/Library/Application Support/Anki2/addons21/anki_atlas`, and published on public GitHub at `wheresmydong/anki-atlas`.
 
 ## Layout
 - `anki_atlas/` add-on source (only this folder is packaged via `python3 build.py` → `dist/`):

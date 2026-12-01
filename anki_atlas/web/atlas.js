@@ -21,6 +21,7 @@
   const elCbBtn = document.getElementById("btn-colorblind");
   const elFitBtn = document.getElementById("btn-fit");
   const elRefreshBtn = document.getElementById("btn-refresh");
+  const elMoreBtn = document.getElementById("btn-more");
 
   const elSubjectDock = document.getElementById("subject-dock");
   const elTabSubjects = document.getElementById("tab-subjects");
@@ -2884,6 +2885,7 @@
 
   elFitBtn.addEventListener("click", () => fitCamera(false));
   elRefreshBtn.addEventListener("click", () => sendCmd("atlas:refresh"));
+  if (elMoreBtn) elMoreBtn.addEventListener("click", () => sendCmd("atlas:more"));
   elInsClose.addEventListener("click", () => {
     if (state.pathway) state.pathway = null;
     state.selectedNodeId = null;
