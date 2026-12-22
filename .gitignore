@@ -7,5 +7,10 @@ __pycache__/
 meta.json
 user_files/
 anki_atlas/user_files/
+.claude/
+AGENTS.md
+CLAUDE.md
+HANDOFF*
+docs/
 *.ankiaddon
 *.anki2*

@@ -10,102 +10,175 @@
   <div id="atlas-app" class="atlas-app">
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand">Anki Atlas</div>
-        <select id="deck-select" class="top-select" title="Filter by deck"></select>
-        <div id="exam-pills" class="segmented" role="tablist" aria-label="Exam filter">
-          <button class="seg-btn active" data-exam="all" role="tab">All</button>
-          <button class="seg-btn" data-exam="step1" role="tab">Step 1</button>
-          <button class="seg-btn" data-exam="step2" role="tab">Step 2</button>
+        <div class="brand" data-tip="Anki Atlas — read-only visual map of your cards, study progress, and topic connections.">
+          <svg class="brand-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.4" stroke="currentColor" stroke-width="1.4"/>
+            <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.4" fill="currentColor" opacity="0.22" stroke="currentColor" stroke-width="1.4"/>
+            <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.4" fill="currentColor" opacity="0.55" stroke="currentColor" stroke-width="1.4"/>
+            <rect x="9" y="9" width="5.5" height="5.5" rx="1.4" fill="currentColor" stroke="currentColor" stroke-width="1.4"/>
+          </svg>
+          <span>Anki Atlas</span>
         </div>
+
+        <select id="deck-select" class="top-select" aria-label="Deck scope" data-tip="Choose which Anki deck to map. Switching decks recalculates all counts and connections read-only."></select>
+
+        <div id="exam-pills" class="segmented" role="tablist" aria-label="Exam scope">
+          <button class="seg-btn active" data-exam="all" role="tab" data-tip="Show all mapped Step 1 and Step 2 subjects unified in one view.">All</button>
+          <button class="seg-btn" data-exam="step1" role="tab" data-tip="Limit the map to Step 1 First Aid subject tags only.">Step 1</button>
+          <button class="seg-btn" data-exam="step2" role="tab" data-tip="Limit the map to Step 2 subject tags only.">Step 2</button>
+        </div>
+
         <div class="search-wrap">
-          <input id="search-input" type="search" placeholder="Search topics or cards (/)..." autocomplete="off" spellcheck="false" />
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M10.8 10.8L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="Search topics or cards..." autocomplete="off" spellcheck="false" aria-label="Search topics, tags, or cards" />
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
           <div id="search-results" class="search-results hidden"></div>
         </div>
       </div>
 
       <div class="topbar-right">
         <div id="view-pills" class="segmented" role="tablist" aria-label="View mode">
-          <button class="seg-btn active" data-view="grid" role="tab" title="Mastery Heatmap Grid (V)">Grid</button>
-          <button class="seg-btn" data-view="2d" role="tab" title="2D Topic Network (V)">2D</button>
-          <button class="seg-btn" data-view="3d" role="tab" title="3D Neural Network (V)">3D</button>
+          <button class="seg-btn active" data-view="grid" role="tab" data-tip="Mastery Grid — proportional cards &amp; tiles shaded smoothly by progress. Press V to cycle views.">Grid</button>
+          <button class="seg-btn" data-view="2d" role="tab" data-tip="2D Topic Map — flat pan-and-zoom map of organ-system clusters. Hover or click any topic to reveal Shared-Card Bridges.">2D</button>
+          <button class="seg-btn" data-view="3d" role="tab" data-tip="3D Topic Map — rotatable 3D cluster view. Drag to orbit, right-drag to pan, scroll to zoom. Hover any topic to see its bridges.">3D</button>
         </div>
-        <select id="spotlight-select" class="top-select" title="Choose what topics or study states to highlight">
-          <option value="all">Show: Everything</option>
-          <option value="gaps">Suspended Gaps</option>
-          <option value="weak">Weak Cards</option>
-          <option value="recent_7d">Studied (7 Days)</option>
-          <option value="recent_30d">Studied (30 Days)</option>
+
+        <select id="spotlight-select" class="top-select" aria-label="Filter topics" data-tip="Highlight topics with cards due today, suspended gaps, lapsed weak cards, or recent review activity.">
+          <option value="all">Filter: All Topics</option>
+          <option value="due">Due Today / Overdue</option>
+          <option value="gaps">Has Suspended Gaps</option>
+          <option value="weak">Weak / Lapsed Cards</option>
+          <option value="recent_7d">Reviewed (7 Days)</option>
+          <option value="recent_30d">Reviewed (30 Days)</option>
         </select>
-        <div id="overlay-wrap" class="overlay-wrap hidden">
-          <button id="btn-overlay-menu" class="top-select overlay-trigger" type="button" title="Highlight one or more tags or subdecks">Highlight Tags</button>
-          <div id="overlay-panel" class="overlay-panel hidden" role="menu"></div>
+
+        <div id="overlay-wrap" class="popover-wrap hidden">
+          <button id="btn-overlay-menu" class="top-select overlay-trigger" type="button" data-tip="Highlight topics containing cards from specific subdecks or resource tags (e.g. Pathoma, UWorld). Multiple tags use exact union counts.">Tags</button>
+          <div id="overlay-panel" class="popover-panel hidden" role="menu"></div>
         </div>
-        <button id="btn-concepts" class="pill-toggle active" title="Show TF-IDF concept links (dashed)">
-          <span class="dot dot-concept"></span>Concepts
-        </button>
-        <button id="btn-colorblind" class="pill-toggle" title="Toggle colorblind-safe Okabe-Ito palette">CB</button>
-        <button id="btn-fit" class="btn-icon" title="Fit view (0)">&#9635;</button>
-        <button id="btn-refresh" class="btn-icon" title="Rebuild from collection">&#8635;</button>
-        <button id="btn-more" class="btn-icon" title="More add-ons &amp; Support">&#9825;</button>
+
+        <div id="more-wrap" class="popover-wrap">
+          <button id="btn-menu-trigger" class="btn-icon" type="button" aria-label="Display options and actions" aria-haspopup="true" aria-expanded="false" data-tip="Light / Dark / Auto theme, Color Palette (Anki, Minimal, Pastel, Colorblind), Reset Camera, Refresh Collection, and More Add-ons.">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3.2" cy="8" r="1.35"/>
+              <circle cx="8" cy="8" r="1.35"/>
+              <circle cx="12.8" cy="8" r="1.35"/>
+            </svg>
+          </button>
+          <div id="view-menu-panel" class="popover-panel menu-panel hidden" role="menu">
+            <div class="menu-section-hdr">Appearance</div>
+            <div class="theme-picker" role="radiogroup" aria-label="Light or dark theme">
+              <button type="button" class="theme-opt active" data-theme="auto" role="radio" aria-checked="true" data-tip="Match Anki's own Light or Dark mode automatically.">Auto</button>
+              <button type="button" class="theme-opt" data-theme="light" role="radio" aria-checked="false" data-tip="Always display Anki Atlas in Light mode.">Light</button>
+              <button type="button" class="theme-opt" data-theme="dark" role="radio" aria-checked="false" data-tip="Always display Anki Atlas in Dark mode.">Dark</button>
+            </div>
+            <div class="menu-section-hdr" style="margin-top:8px">Color Palette</div>
+            <div class="palette-picker" role="radiogroup" aria-label="Color palette">
+              <button type="button" class="pal-opt active" data-palette="anki" role="radio" aria-checked="true" data-tip="Refined Anki colors: soft blue New, smooth green Young→Mature, warm hatched yellow Suspended, red Weak, violet Tag Highlights.">
+                <span class="pal-swatches"><i style="background:#60a5fa"></i><i style="background:#22c55e"></i><i style="background:#eab308"></i></span>
+                <span>Anki</span>
+              </button>
+              <button type="button" class="pal-opt" data-palette="minimal" role="radio" aria-checked="false" data-tip="Quiet monochrome neutral surfaces with a smooth green mastery ramp and muted gray hatched Suspended.">
+                <span class="pal-swatches"><i style="background:#d4d4d8"></i><i style="background:#79c793"></i><i style="background:#278051"></i></span>
+                <span>Minimal</span>
+              </button>
+              <button type="button" class="pal-opt" data-palette="pastel" role="radio" aria-checked="false" data-tip="Soft warm Catppuccin pastels for gentle, low-strain study sessions.">
+                <span class="pal-swatches"><i style="background:#89b4fa"></i><i style="background:#a6e3a1"></i><i style="background:#f9e2af"></i></span>
+                <span>Pastel</span>
+              </button>
+              <button type="button" class="pal-opt" data-palette="colorblind" role="radio" aria-checked="false" data-tip="Colorblind-safe Okabe-Ito palette: teal New, sky→cobalt blue mastery ramp, hatched gray-gold Suspended, vermilion Weak, magenta Highlights.">
+                <span class="pal-swatches"><i style="background:#2dd4bf"></i><i style="background:#56b4e9"></i><i style="background:#0072b2"></i></span>
+                <span>Colorblind</span>
+              </button>
+            </div>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-row hidden" id="btn-fit" data-tip="Center and zoom the 2D/3D map to fit all visible topics (shortcut: 0).">
+              <span>Reset Camera</span>
+              <kbd class="menu-kbd">0</kbd>
+            </button>
+            <button type="button" class="menu-row" id="btn-refresh" data-tip="Re-read your Anki collection and rebuild counts, due cards, progress, and connections.">
+              <span>Refresh from Anki</span>
+              <span class="menu-hint">&#8635;</span>
+            </button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-row" id="btn-more" data-tip="Browse other add-ons by the author and support links.">
+              <span>More Add-ons &amp; Support</span>
+              <span class="menu-hint">&#8599;</span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
     <main class="stage">
       <canvas id="atlas-canvas"></canvas>
-      <div id="grid-view" class="grid-view hidden" aria-label="Mastery heatmap grid"></div>
+      <div id="grid-view" class="grid-view hidden" aria-label="Mastery grid"></div>
 
-      <aside id="subject-dock" class="subject-dock" aria-label="Explorer">
+      <aside id="subject-dock" class="subject-dock" aria-label="Topic explorer">
         <div class="dock-head">
           <div class="dock-tabs">
-            <button id="tab-subjects" class="dock-tab active">Subjects</button>
-            <button id="tab-priority" class="dock-tab">Study Next</button>
+            <button id="tab-subjects" class="dock-tab active" data-tip="Browse top-level subjects or decks sorted by card count. Click a row to jump in, or the target icon to focus just that cluster.">Subjects</button>
+            <button id="tab-priority" class="dock-tab" data-tip="Ranked list of specific topics with the most suspended gaps (or due, weak, tagged, or recent cards when a filter is active).">Study Next</button>
           </div>
-          <button id="btn-dock-toggle" class="dock-collapse" title="Collapse panel">&#8249;</button>
+          <button id="btn-dock-toggle" class="dock-collapse" aria-label="Collapse sidebar" data-tip="Hide the left sidebar to give the map more room.">&#8249;</button>
         </div>
         <div id="dock-list" class="subject-list"></div>
       </aside>
-      <button id="btn-dock-open" class="dock-reopen hidden" title="Show panel">&#8250; Subjects</button>
+      <button id="btn-dock-open" class="dock-reopen hidden" data-tip="Show the left Subjects and Study Next sidebar.">&#8250; Subjects</button>
 
       <div id="focus-banner" class="focus-banner hidden">
         <span id="focus-label"></span>
         <div id="hop-pills" class="hop-pills hidden">
-          <button id="btn-hop-1" class="hop-btn active">1 hop</button>
-          <button id="btn-hop-2" class="hop-btn">2 hops</button>
+          <button id="btn-hop-1" class="hop-btn active" data-tip="Show only topics directly linked by shared cards (1 step away).">1 hop</button>
+          <button id="btn-hop-2" class="hop-btn" data-tip="Expand one step further to show neighbors of neighbors (2 steps away).">2 hops</button>
         </div>
-        <button id="btn-exit-focus" class="focus-exit">Full Network (Esc)</button>
+        <button id="btn-exit-focus" class="focus-exit" data-tip="Return to the full topic view (shortcut: Esc).">Exit Focus (Esc)</button>
       </div>
 
-      <div id="hover-tip" class="hover-tip hidden"></div>
+      <div id="hover-tip" class="hover-tip hidden" role="tooltip"></div>
+      <div id="ui-tip" class="ui-tip hidden" role="tooltip"></div>
 
-      <div id="hud-legend" class="hud-legend">
-        <div class="legend-states" aria-label="Filter by card state">
-          <button class="state-chip" data-state="mature" title=">=70% mature"><i class="lg-dot s-mature"></i>Mature</button>
-          <button class="state-chip" data-state="young" title="Mostly young/learning"><i class="lg-dot s-young"></i>Young</button>
-          <button class="state-chip" data-state="new" title="Mostly new"><i class="lg-dot s-new"></i>New</button>
-          <button class="state-chip" data-state="mixed" title="Mixed progress"><i class="lg-dot s-mixed"></i>Mixed</button>
-          <button class="state-chip" data-state="suspended" title=">=70% suspended"><i class="lg-dot s-suspended"></i>Suspended</button>
-        </div>
-        <div id="hud-stats" class="hud-stats">Loading collection...</div>
-      </div>
-
-      <aside id="inspector" class="inspector hidden" aria-label="Topic inspector">
+      <aside id="inspector" class="inspector hidden" aria-label="Topic details">
         <div class="inspector-head">
           <div class="inspector-titles">
             <div id="ins-crumb" class="ins-crumb"></div>
             <h2 id="ins-title" class="ins-title"></h2>
           </div>
-          <button id="ins-close" class="btn-icon" title="Close (Esc)">&times;</button>
+          <button id="ins-close" class="btn-icon btn-icon-sm" aria-label="Close inspector" data-tip="Close this details panel (shortcut: Esc).">&times;</button>
         </div>
         <div id="ins-body" class="inspector-body"></div>
       </aside>
 
-      <div id="atlas-toast" class="atlas-toast hidden"></div>
+      <div id="atlas-toast" class="atlas-toast hidden" role="status" aria-live="polite"></div>
 
       <div id="loading-overlay" class="loading-overlay">
         <div class="spinner"></div>
-        <div id="loading-text">Mapping your Anki neural network...</div>
+        <div id="loading-text">Loading your Anki Atlas…</div>
       </div>
     </main>
+
+    <footer id="hud-legend" class="hud-bar">
+      <div class="legend-row">
+        <div class="legend-ramp" data-tip="Mastery scale: unstudied New cards deepen smoothly through Young into solid Mature mastery (100%).">
+          <span class="ramp-lbl">New</span>
+          <span class="ramp-steps" aria-hidden="true">
+            <i class="r-0"></i><i class="r-1"></i><i class="r-2"></i><i class="r-3"></i><i class="r-4"></i>
+          </span>
+          <span class="ramp-lbl">Mature</span>
+        </div>
+        <span class="legend-sep" aria-hidden="true"></span>
+        <div class="legend-states" aria-label="Filter by state">
+          <button class="state-chip" data-state="mature" data-tip="Mastered topics (&ge;70% mature cards with intervals &ge;21 days). Click to filter; click again to clear."><i class="lg-swatch sw-mature"></i>Mastered</button>
+          <button class="state-chip" data-state="progress" data-tip="Topics actively in progress (young, learning, or mixed mature/new cards). Click to filter."><i class="lg-swatch sw-progress"></i>In Progress</button>
+          <button class="state-chip" data-state="new" data-tip="Topics that are mostly unstudied New cards (&ge;50% new). Click to filter."><i class="lg-swatch sw-new"></i>New</button>
+          <button class="state-chip" data-state="suspended" data-tip="Paused topics (&ge;70% suspended cards) shown with a subtle diagonal hatch. Click to filter."><i class="lg-swatch sw-suspended"></i>Suspended</button>
+        </div>
+      </div>
+      <div id="hud-stats" class="hud-stats">Loading collection…</div>
+    </footer>
   </div>
   <script src="atlas.js"></script>
 </body>

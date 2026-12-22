@@ -1,10 +1,11 @@
-"""Anki Qt window, background QueryOp loader, cache, and pycmd bridge for Anki Atlas."""
+"""Anki Qt window, background QueryOp loaders, cache, and pycmd bridge for Anki Atlas."""
 
 from __future__ import annotations
 
 import collections
 import html
 import json
+import math
 import os
 import re
 import time
@@ -16,9 +17,9 @@ from .taxonomy import (
     clean_label,
     escape_anki_deck,
     escape_anki_tag,
-    extract_deck_path,
-    extract_generic_tag_paths,
-    extract_step_paths,
+    escape_anki_wildcard,
+    expand_query_terms,
+    is_leech_note,
     is_utility_tag,
     locate_primary_node_id,
 )
@@ -33,12 +34,22 @@ DONATE_URL = "https://ko-fi.com/wheresmydong"
 _WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _BODY_RE = re.compile(r"<body[^>]*>(.*)</body>", re.DOTALL | re.IGNORECASE)
 _SCRIPT_SRC_RE = re.compile(r'<script[^>]+src=["\'][^"\']+["\'][^>]*>\s*</script>', re.IGNORECASE)
+_STYLE_BLOCK_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
+_SCRIPT_BLOCK_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
 _SNIP_SOUND_RE = re.compile(r"\[sound:[^\]]*\]", re.IGNORECASE)
 _SNIP_CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::[^{}]*)?\}\}", re.DOTALL)
 _SNIP_HTML_RE = re.compile(r"<[^>]+>")
+_UNESCAPE_RE = re.compile(r"\\(.)")
 
-# Cache keyed by (profile_name, col_mod, suspended_count, lens_id)
-_GRAPH_CACHE: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+# Anki Filtered Deck order constants (matches anki.consts.DYN_*)
+DYN_SMALLINT = 2
+DYN_LAPSES = 4
+DYN_DUEPRIORITY = 8
+_VALID_PALETTES = frozenset({"anki", "minimal", "pastel", "colorblind"})
+_VALID_THEMES = frozenset({"auto", "light", "dark"})
+
+# Cache keyed by (profile_name, col_mod, suspended_count, max_rev_id, sched_today, deck_filter, exam_scope)
+_GRAPH_CACHE: dict[tuple[str, int, int, int, int, str, str], dict[str, Any]] = {}
 
 
 def clear_cache() -> None:
@@ -73,7 +84,10 @@ def build_atlas_from_col(
 ) -> dict[str, Any]:
     """Read notes, cards, decks, and 30d revlog read-only from an open Anki collection."""
     notes_rows = col.db.all("SELECT id, tags, flds FROM notes")
-    cards_rows = col.db.all("SELECT id, nid, did, queue, ivl, lapses, factor FROM cards")
+    # Preserve home deck (odid) for cards currently pulled into temporary Filtered/Practice Decks
+    cards_rows = col.db.all(
+        "SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses, factor FROM cards"
+    )
     decks_map = {d.id: d.name for d in col.decks.all_names_and_ids()}
     now_ms = int(time.time() * 1000)
     cutoff_ms = now_ms - 30 * 86400 * 1000
@@ -82,6 +96,10 @@ def build_atlas_from_col(
         revlog_recent = {int(cid): int(ts) for cid, ts in rev_rows}
     except Exception:
         revlog_recent = {}
+    try:
+        due_cids = set(int(c) for c in col.find_cards("is:due"))
+    except Exception:
+        due_cids = set()
     return build_graph(
         notes_rows,
         cards_rows,
@@ -90,6 +108,7 @@ def build_atlas_from_col(
         exam_scope=exam_scope,
         revlog_recent=revlog_recent,
         now_ms=now_ms,
+        due_cids=due_cids,
     )
 
 
@@ -98,20 +117,22 @@ def create_or_rebuild_cram_deck(
     title: str,
     query: str,
     limit: int = 50,
+    order: int = DYN_SMALLINT,
 ) -> tuple[str, int, int]:
-    """Create or rebuild a non-rescheduling Filtered Deck for a topic/pathway/overlay.
+    """Create or rebuild a non-rescheduling Filtered Practice Deck for a topic/pathway/overlay.
 
     Returns ``(deck_name, did, card_count)``.
     """
-    clean_title = re.sub(r"[\r\n\t]+", " ", (title or "Study")).strip()[:42] or "Study"
-    deck_name = f"Atlas Study — {clean_title}"
+    sanitized = re.sub(r":+", " - ", title or "Study")
+    clean_title = re.sub(r"[\r\n\t]+", " ", sanitized).strip()[:42] or "Study"
+    deck_name = f"Atlas Practice — {clean_title}"
     existing = col.decks.by_name(deck_name)
     created_new = False
     if existing and existing.get("dyn", 0) == 1:
         did = existing["id"]
     else:
         if existing:
-            deck_name = f"{deck_name} (Cram)"
+            deck_name = f"{deck_name} (Practice)"
             existing2 = col.decks.by_name(deck_name)
             if existing2 and existing2.get("dyn", 0) == 1:
                 did = existing2["id"]
@@ -124,7 +145,8 @@ def create_or_rebuild_cram_deck(
 
     deck = col.decks.get(did)
     capped_limit = max(1, min(200, int(limit)))
-    deck["terms"] = [[query.strip(), capped_limit, 0]]
+    safe_order = int(order) if int(order) in range(0, 9) else DYN_SMALLINT
+    deck["terms"] = [[query.strip(), capped_limit, safe_order]]
     deck["resched"] = False
     col.decks.save(deck)
     col.sched.rebuild_filtered_deck(did)
@@ -141,7 +163,9 @@ def _clean_card_snippet(flds: str, max_len: int = 120) -> str:
         return ""
     parts = flds.split("\x1f")
     for raw in (parts[0], parts[1] if len(parts) > 1 else ""):
-        txt = _SNIP_SOUND_RE.sub(" ", raw or "")
+        txt = _STYLE_BLOCK_RE.sub(" ", raw or "")
+        txt = _SCRIPT_BLOCK_RE.sub(" ", txt)
+        txt = _SNIP_SOUND_RE.sub(" ", txt)
         txt = _SNIP_CLOZE_RE.sub(r"\1", txt)
         txt = _SNIP_HTML_RE.sub(" ", txt)
         txt = html.unescape(txt)
@@ -156,6 +180,8 @@ def _card_state_label(queue: int, ivl: int) -> str:
         return "suspended"
     if queue >= 1:
         return "mature" if ivl >= 21 else "young"
+    if queue in (-2, -3) and ivl > 0:
+        return "mature" if ivl >= 21 else "young"
     return "new"
 
 
@@ -165,12 +191,7 @@ def _extract_raw_prefixes_from_query(query: str, raw_tag: str = "") -> list[str]
         prefixes.append(raw_tag)
     for m in re.finditer(r'tag:"((?:\\.|[^"])+)"|tag:([^\s)]+)', query or ""):
         raw = m.group(1) if m.group(1) is not None else m.group(2)
-        unesc = (
-            raw.replace('\\"', '"')
-            .replace("\\\\", "\\")
-            .replace("\\*", "*")
-            .replace("\\_", "_")
-        )
+        unesc = _UNESCAPE_RE.sub(r"\1", raw)
         if unesc and unesc not in prefixes:
             prefixes.append(unesc)
     return prefixes
@@ -205,7 +226,7 @@ def inspect_node_in_col(
         return empty
 
     total_notes = len(nids)
-    sample_nids = nids[:1500]
+    sample_nids = nids[:3000]
     notes_map: dict[int, tuple[str, str]] = {}
     cards_rows: list[tuple[int, int, int, int, int, int]] = []
     for i in range(0, len(sample_nids), 400):
@@ -214,7 +235,8 @@ def inspect_node_in_col(
         for nid, tags_str, flds in col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *chunk):
             notes_map[int(nid)] = (tags_str or "", flds or "")
         for cid, nid, did, queue, ivl, lapses in col.db.all(
-            f"SELECT id, nid, did, queue, ivl, lapses FROM cards WHERE nid IN ({ph})", *chunk
+            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses FROM cards WHERE nid IN ({ph})",
+            *chunk,
         ):
             cards_rows.append((int(cid), int(nid), int(did), int(queue), int(ivl), int(lapses)))
 
@@ -225,11 +247,11 @@ def inspect_node_in_col(
         else ""
     )
 
-    # Aggregate card counts per note & sample representative card per note
+    leech_nids = {nid for nid, (t_str, _f) in notes_map.items() if t_str and is_leech_note(t_str.split())}
+
     note_counts: dict[int, list[int]] = {}  # nid -> [tot, mat, yng, nw, susp, max_lapses]
-    note_dids: dict[int, set[int]] = collections.defaultdict(set)
-    card_samples: list[tuple[int, int, str, int, int]] = []  # (prio, cid, snippet, state, lapses)
-    susp_cards: list[tuple[int, int, int]] = []  # (cid, nid, did)
+    card_samples: list[tuple[int, int, str, str, int]] = []
+    susp_cards: list[tuple[int, int, int]] = []
     weak_cards: list[tuple[int, int, int]] = []
 
     for cid, nid, did, queue, ivl, lapses in cards_rows:
@@ -237,7 +259,6 @@ def inspect_node_in_col(
         if st is None:
             st = [0, 0, 0, 0, 0, 0]
             note_counts[nid] = st
-        note_dids[nid].add(did)
         st[0] += 1
         st_name = _card_state_label(queue, ivl)
         if st_name == "suspended":
@@ -251,10 +272,11 @@ def inspect_node_in_col(
             st[3] += 1
         if lapses > st[5]:
             st[5] = lapses
-        if queue >= 1 and lapses >= 2:
+        is_active = st_name in ("mature", "young")
+        if is_active and (lapses >= 2 or nid in leech_nids):
             weak_cards.append((cid, nid, did))
 
-    # Build top 15 representative card previews (1 card per note, prioritizing suspended then weak)
+    # Top 15 representative card previews (1 per note, prioritizing suspended then weak)
     seen_preview_nids: set[int] = set()
     for cid, nid, _did, queue, ivl, lapses in cards_rows:
         if nid in seen_preview_nids or nid not in notes_map:
@@ -264,7 +286,8 @@ def inspect_node_in_col(
         snip = _clean_card_snippet(notes_map[nid][1])
         if not snip:
             continue
-        prio = 0 if st_name == "suspended" else (1 if lapses >= 2 else (2 if st_name != "mature" else 3))
+        is_weak = st_name in ("mature", "young") and (lapses >= 2 or nid in leech_nids)
+        prio = 0 if st_name == "suspended" else (1 if is_weak else (2 if st_name != "mature" else 3))
         card_samples.append((prio, cid, snip, st_name, lapses))
     card_samples.sort(key=lambda x: (x[0], -x[4], x[1]))
     cards_out = [
@@ -324,18 +347,18 @@ def inspect_node_in_col(
         if len(subtags_out) >= 24:
             break
 
-    # 2. Simple universal "Where missing cards live" (subdecks + resource/user tags on gap cards)
+    # 2. Where missing / weak cards live (subdecks + resource/user tags on gap cards)
     gap_mode = "suspended" if susp_cards else ("weak" if weak_cards else "none")
     target_cards = susp_cards if gap_mode == "suspended" else weak_cards
     gap_sources: list[dict[str, Any]] = []
     if target_cards:
-        gap_suffix = "is:suspended" if gap_mode == "suspended" else "prop:lapses>=2"
+        gap_suffix = "is:suspended" if gap_mode == "suspended" else "-is:suspended -is:new (prop:lapses>=2 OR tag:leech)"
         gap_base = f"({query}) {gap_suffix}"
 
         subdeck_counts: collections.Counter[str] = collections.Counter()
         for _cid, _nid, did in target_cards:
             dname = decks_map.get(did, "")
-            if not dname or "Filtered Deck" in dname:
+            if not dname or "Filtered Deck" in dname or dname.startswith("Atlas Study") or dname.startswith("Atlas Practice"):
                 continue
             if deck_filter and deck_filter not in ("ALL", "auto"):
                 if dname == deck_filter or not dname.startswith(deck_filter + "::"):
@@ -356,7 +379,6 @@ def inspect_node_in_col(
                 "query": f"{gap_base} {escape_anki_deck(dname)}",
             })
 
-        # Tally tags across gap cards
         gap_card_tags_count: collections.Counter[str] = collections.Counter()
         gap_tag_labels: dict[str, str] = {}
         res_checks = [(pref, pref + "::", lbl) for pref, lbl in OVERLAY_RESOURCES]
@@ -376,7 +398,6 @@ def inspect_node_in_col(
                 gap_card_tags_count[pref] += 1
 
         if not found_known_res:
-            # Generic / non-AnKing tags on gap cards (skip utility tags and node's own taxonomy prefixes)
             raw_low = tuple(p.lower() for p in raw_prefixes)
             for _cid, nid, _did in target_cards:
                 tags_str = notes_map.get(nid, ("", ""))[0]
@@ -387,7 +408,8 @@ def inspect_node_in_col(
                     if is_utility_tag(t):
                         continue
                     tl = t.lower()
-                    if any(tl.startswith(rp) or rp.startswith(tl + "::") for rp in raw_low):
+                    # Boundary-safe prefix check (never drop sibling "renal_exam" for prefix "renal")
+                    if any(tl == rp or tl.startswith(rp + "::") or rp.startswith(tl + "::") for rp in raw_low):
                         continue
                     root = t if "::" not in t else t.split("::", 1)[0]
                     if root and root not in seen_card_tags:
@@ -413,15 +435,6 @@ def inspect_node_in_col(
     }
 
 
-def _tag_search_stem(word: str) -> str:
-    w = word.lower()
-    if len(w) >= 6 and w.endswith("e"):
-        return w[:-1]
-    if len(w) >= 5 and w.endswith("s") and not w.endswith("ss"):
-        return w[:-1]
-    return w
-
-
 def search_collection_for_atlas(
     col: Any,
     query_text: str,
@@ -432,25 +445,56 @@ def search_collection_for_atlas(
     loaded_node_ids: set[str] | None = None,
     token: int = 0,
 ) -> dict[str, Any]:
-    """Search Anki card text AND deep tags (Level 4-5) fast using col.find_notes."""
+    """Search Anki card text AND deep tags (Level 4+) with medical synonyms and full-match ranking."""
     q = re.sub(r'["()\\]+', " ", (query_text or "").strip())
     q = re.sub(r"\s+", " ", q).strip()
     if len(q) < 2 or col is None:
-        return {"token": token, "query": q, "total_notes": 0, "browser_query": "", "topics": [], "subtags": [], "cards": []}
+        return {
+            "token": token,
+            "query": (query_text or "").strip(),
+            "total_notes": 0,
+            "browser_query": "",
+            "topics": [],
+            "subtags": [],
+            "cards": [],
+        }
 
     words = [w for w in q.split(" ") if w]
-    tag_clause = " ".join(f"tag:*{_tag_search_stem(w)}*" for w in words)
+    expanded = expand_query_terms(words)
     deck_clause = (
         f" {escape_anki_deck(deck_filter)}"
         if (deck_filter and deck_filter not in ("ALL", "auto"))
         else ""
     )
-    browser_query = f"({q} OR ({tag_clause})){deck_clause}"
+
+    # Build clean per-word OR clauses combining exact word, tag wildcard stem, and top medical synonyms
+    per_word_clauses: list[str] = []
+    for exact, stem, syns in expanded:
+        alts: list[str] = [exact]
+        esc_stem = escape_anki_wildcard(stem)
+        if esc_stem:
+            alts.append(f"tag:*{esc_stem}*")
+        # Include up to 6 priority-ordered medical synonyms (canonical roots first)
+        extra_syns = [s for s in syns if s != exact and s != stem and len(s) >= 3][:6]
+        for s in extra_syns:
+            alts.append(s)
+            esc_s = escape_anki_wildcard(s)
+            if esc_s:
+                alts.append(f"tag:*{esc_s}*")
+        per_word_clauses.append(f"({' OR '.join(dict.fromkeys(alts))})")
+
+    browser_query = f"{' '.join(per_word_clauses)}{deck_clause}"
 
     try:
         nids = list(col.find_notes(browser_query))
     except Exception:
-        nids = []
+        # Fallback to plain query if Anki rejects any token
+        fallback_q = f"{q}{deck_clause}"
+        try:
+            nids = list(col.find_notes(fallback_q))
+            browser_query = fallback_q
+        except Exception:
+            nids = []
 
     if not nids:
         return {
@@ -464,27 +508,34 @@ def search_collection_for_atlas(
         }
 
     total_notes = len(nids)
-    sample_nids = nids[:200]
-    ph = ",".join("?" for _ in sample_nids)
-    notes_rows = col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *sample_nids)
-    cards_rows = col.db.all(f"SELECT id, nid, did, queue, ivl, lapses FROM cards WHERE nid IN ({ph})", *sample_nids)
+    # Scan all matching notes up to 5000 (chunked SQLite IN queries take <30ms) so results aren't arbitrarily cut at 200
+    scan_nids = nids[:5000]
+    notes_rows: list[tuple[int, str, str]] = []
+    cards_by_nid: dict[int, list[tuple[int, int, int, int, int]]] = collections.defaultdict(list)
+    for i in range(0, len(scan_nids), 500):
+        chunk = scan_nids[i : i + 500]
+        ph = ",".join("?" for _ in chunk)
+        for nid, tags_str, flds in col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *chunk):
+            notes_rows.append((int(nid), tags_str or "", flds or ""))
+        for cid, nid, did, queue, ivl, lapses in col.db.all(
+            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses FROM cards WHERE nid IN ({ph})",
+            *chunk,
+        ):
+            cards_by_nid[int(nid)].append((int(cid), int(did), int(queue), int(ivl), int(lapses)))
+
     decks_map = {d.id: d.name.replace("\x1f", "::").strip() for d in col.decks.all_names_and_ids()}
 
-    cards_by_nid: dict[int, list[tuple[int, int, int, int, int]]] = collections.defaultdict(list)
-    for cid, nid, did, queue, ivl, lapses in cards_rows:
-        cards_by_nid[int(nid)].append((int(cid), int(did), int(queue), int(ivl), int(lapses)))
-
     node_hits: collections.Counter[str] = collections.Counter()
+    node_score: dict[str, float] = collections.defaultdict(float)
     node_susp: collections.Counter[str] = collections.Counter()
-    subtag_hits: dict[str, list[int]] = {}
+    subtag_hits: dict[str, list[float]] = {}  # full_tag -> [hits, susp, relevance_score]
     subtag_meta: dict[str, tuple[str, str, str | None]] = {}
-    card_hits: list[dict[str, Any]] = []
-    q_words_low = [w.lower() for w in words]
+    ranked_cards: list[tuple[float, int, str, str, str | None]] = []
+    q_low = q.lower()
     loaded = loaded_node_ids
 
     for nid, tags_str, flds in notes_rows:
-        nid = int(nid)
-        tags = [t for t in (tags_str or "").split() if t]
+        tags = [t for t in tags_str.split() if t]
         ncards = cards_by_nid.get(nid, [])
         if not ncards:
             continue
@@ -502,67 +553,125 @@ def search_collection_for_atlas(
             taxonomy_mode=taxonomy_mode,
             tag_strip_root=tag_strip_root,
         )
-        if node_id and (loaded is None or node_id in loaded):
-            node_hits[node_id] += 1
-            node_susp[node_id] += any_susp_cnt
 
-        # Check tags whose segment(s) match the searched words or stems (surfaces Gangrenous Necrosis for "gangrene")
-        q_stems = [_tag_search_stem(w) for w in q_words_low]
+        # Evaluate relevance of tags & front snippet for ranking
+        best_tag_rel = 0.0
         seen_subtags: set[str] = set()
         for t in tags:
             if is_utility_tag(t):
                 continue
             tl = t.lower()
-            if all(st in tl for st in q_stems):
-                parts = [p for p in t.split("::") if p]
-                if not parts:
-                    continue
-                leaf = clean_label(parts[-1])
-                if leaf.lower() in ("extra", "notes", "misc") and len(parts) >= 2:
-                    leaf = f"{clean_label(parts[-2])} ({leaf})"
-                    trail = " › ".join(clean_label(p) for p in parts[max(0, len(parts) - 4) : -2])
+            matched_all = True
+            tag_rel = 0.0
+            for exact, stem, syns in expanded:
+                if exact in tl:
+                    tag_rel += 3.0
+                elif stem in tl:
+                    tag_rel += 2.2
+                elif any(s in tl for s in syns):
+                    tag_rel += 1.4
                 else:
-                    trail = " › ".join(clean_label(p) for p in parts[max(0, len(parts) - 3) : -1])
-                if t not in seen_subtags:
-                    seen_subtags.add(t)
-                    st = subtag_hits.get(t)
-                    if st is None:
-                        st = [0, 0]
-                        subtag_hits[t] = st
-                        subtag_meta[t] = (leaf, trail, node_id if (loaded is None or node_id in loaded) else None)
-                    st[0] += 1
-                    st[1] += any_susp_cnt
+                    matched_all = False
+                    break
+            if not matched_all:
+                continue
+            if tag_rel > best_tag_rel:
+                best_tag_rel = tag_rel
+            parts = [p for p in t.split("::") if p]
+            if not parts:
+                continue
+            leaf = clean_label(parts[-1])
+            if leaf.lower() in ("extra", "notes", "misc") and len(parts) >= 2:
+                leaf = f"{clean_label(parts[-2])} ({leaf})"
+                trail = " › ".join(clean_label(p) for p in parts[max(0, len(parts) - 4) : -2])
+            else:
+                trail = " › ".join(clean_label(p) for p in parts[max(0, len(parts) - 3) : -1])
+            # Boost when the leaf name itself matches
+            leaf_low = leaf.lower()
+            if q_low in leaf_low:
+                tag_rel += 4.0
+            if t not in seen_subtags:
+                seen_subtags.add(t)
+                st = subtag_hits.get(t)
+                if st is None:
+                    st = [0.0, 0.0, 0.0]
+                    subtag_hits[t] = st
+                    subtag_meta[t] = (leaf, trail, node_id if (loaded is None or node_id in loaded) else None)
+                st[0] += 1.0
+                st[1] += float(any_susp_cnt)
+                st[2] = max(st[2], tag_rel)
 
-        if len(card_hits) < 12:
-            snip = _clean_card_snippet(flds)
-            if snip:
-                state_name = "suspended" if has_susp and all(c[2] == -1 for c in ncards) else _card_state_label(first_q, first_ivl)
-                card_hits.append({
-                    "cid": first_cid,
-                    "text": snip,
-                    "state": state_name,
-                    "node_id": node_id if (loaded is None or node_id in loaded) else None,
-                    "query": f"cid:{first_cid}",
-                })
+        snip = _clean_card_snippet(flds)
+        snip_low = snip.lower()
+        card_rel = best_tag_rel
+        if q_low in snip_low:
+            card_rel += 6.0
+        else:
+            for exact, stem, syns in expanded:
+                if exact in snip_low:
+                    card_rel += 2.5
+                elif stem in snip_low:
+                    card_rel += 1.8
+                elif any(s in snip_low for s in syns):
+                    card_rel += 1.0
 
+        if node_id and (loaded is None or node_id in loaded):
+            node_hits[node_id] += 1
+            node_score[node_id] += max(1.0, card_rel)
+            node_susp[node_id] += any_susp_cnt
+
+        if snip:
+            state_name = "suspended" if has_susp and all(c[2] == -1 for c in ncards) else _card_state_label(first_q, first_ivl)
+            ranked_cards.append((
+                card_rel,
+                first_cid,
+                snip,
+                state_name,
+                node_id if (loaded is None or node_id in loaded) else None,
+            ))
+
+    # Rank topics by weighted relevance + log hit volume so specific exact topics surface alongside large ones
+    ranked_topics = sorted(
+        node_hits.keys(),
+        key=lambda nid_key: (
+            -(node_score[nid_key] / max(1.0, math.sqrt(node_hits[nid_key])) * (1.0 + 0.35 * math.log1p(node_hits[nid_key]))),
+            -node_hits[nid_key],
+            nid_key,
+        ),
+    )
     topics_out = [
-        {"id": nid_key, "hits": cnt, "suspended": node_susp[nid_key]}
-        for nid_key, cnt in node_hits.most_common(14)
+        {"id": nid_key, "hits": node_hits[nid_key], "suspended": node_susp[nid_key]}
+        for nid_key in ranked_topics[:16]
     ]
 
     subtags_out = []
-    for full_t, (hits, susp_c) in sorted(subtag_hits.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0])):
+    for full_t, (hits_f, susp_f, rel) in sorted(
+        subtag_hits.items(),
+        key=lambda kv: (-(kv[1][2] * (1.0 + 0.3 * math.log1p(kv[1][0]))), -kv[1][0], kv[0]),
+    ):
         leaf, trail, parent_node_id = subtag_meta[full_t]
         subtags_out.append({
             "label": leaf,
             "trail": trail,
-            "hits": hits,
-            "suspended": susp_c,
+            "hits": int(hits_f),
+            "suspended": int(susp_f),
             "node_id": parent_node_id,
             "query": f"{escape_anki_tag(full_t)}{deck_clause}",
         })
-        if len(subtags_out) >= 10:
+        if len(subtags_out) >= 12:
             break
+
+    ranked_cards.sort(key=lambda x: (-x[0], x[1]))
+    cards_out = [
+        {
+            "cid": cid,
+            "text": snip,
+            "state": state_name,
+            "node_id": parent_nid,
+            "query": f"cid:{cid}",
+        }
+        for _rel, cid, snip, state_name, parent_nid in ranked_cards[:12]
+    ]
 
     return {
         "token": token,
@@ -571,11 +680,11 @@ def search_collection_for_atlas(
         "browser_query": browser_query,
         "topics": topics_out,
         "subtags": subtags_out,
-        "cards": card_hits,
+        "cards": cards_out,
     }
 
 
-def _col_cache_key(mw: Any, col: Any, deck_filter: str, exam_scope: str) -> tuple[str, int, int, str, str]:
+def _col_cache_key(mw: Any, col: Any, deck_filter: str, exam_scope: str) -> tuple[str, int, int, int, int, str, str]:
     profile = ""
     try:
         profile = mw.pm.name or ""
@@ -589,17 +698,31 @@ def _col_cache_key(mw: Any, col: Any, deck_filter: str, exam_scope: str) -> tupl
         susp = int(col.db.scalar("SELECT COUNT(*) FROM cards WHERE queue = -1") or 0)
     except Exception:
         susp = 0
-    return (profile, mod, susp, deck_filter, exam_scope)
+    try:
+        max_rev = int(col.db.scalar("SELECT MAX(id) FROM revlog") or 0)
+    except Exception:
+        max_rev = 0
+    try:
+        today = int(getattr(col.sched, "today", 0) or 0)
+    except Exception:
+        today = 0
+    return (profile, mod, susp, max_rev, today, deck_filter, exam_scope)
+
+
+def _deck_matches_filter(dname: str, deck_filter: str) -> bool:
+    if not deck_filter or deck_filter in ("ALL", "auto"):
+        return True
+    norm = (dname or "").replace("\x1f", "::").strip()
+    return norm == deck_filter or norm.startswith(deck_filter + "::")
 
 
 def _load_config(mw: Any) -> dict[str, Any]:
-    defaults = {
+    defaults: dict[str, Any] = {
         "deck_filter": "auto",
         "exam_scope": "all",
         "view_mode": "grid",
-        "colorblind_mode": False,
-        "show_concept_links": True,
-        "high_yield_only": False,
+        "theme": "auto",
+        "palette": "anki",
         "window_width": 1340,
         "window_height": 860,
     }
@@ -611,6 +734,15 @@ def _load_config(mw: Any) -> dict[str, Any]:
     for k in defaults:
         if k in cfg:
             merged[k] = cfg[k]
+    # Migrate legacy configs cleanly
+    if "palette" not in cfg and cfg.get("colorblind_mode"):
+        merged["palette"] = "colorblind"
+    elif merged["palette"] == "default":
+        merged["palette"] = "anki"
+    if merged["palette"] not in _VALID_PALETTES:
+        merged["palette"] = "anki"
+    if merged["theme"] not in _VALID_THEMES:
+        merged["theme"] = "auto"
     return merged
 
 
@@ -641,7 +773,10 @@ def create_atlas_window(mw: Any) -> Any:
             self._deck_filter = str(self._cfg.get("deck_filter") or "auto")
             self._exam_scope = str(self._cfg.get("exam_scope") or "all")
             self._loading_token = 0
-            self._initial_load_started = False
+            self._inspect_token = 0
+            self._search_token = 0
+            self._web_ready = False
+            self._pending_payload: dict[str, Any] | None = None
             self._pending_locate_id: str | None = None
             self._loaded_node_ids: set[str] = set()
             self._use_step_subjects: bool = True
@@ -670,41 +805,43 @@ def create_atlas_window(mw: Any) -> Any:
                 context=self,
                 default_css=False,
             )
-            self._start_initial_load()
-
-        def _start_initial_load(self) -> None:
-            self._initial_load_started = True
-            self._push_prefs()
+            # Start background graph build immediately; delivery waits cleanly for atlas:ready
             self._load_graph(self._deck_filter, self._exam_scope)
 
         def reload_current(self) -> None:
-            """Refresh graph when re-focused if collection changed."""
+            """Refresh graph and Auto theme when re-focused if collection or Anki theme changed."""
+            if self._web_ready:
+                self._push_prefs()
             self._load_graph(self._deck_filter, self._exam_scope)
 
         def _push_prefs(self) -> None:
+            pal = str(self._cfg.get("palette") or "anki")
+            thm = str(self._cfg.get("theme") or "auto")
             prefs = {
                 "night_mode": bool(theme_manager.night_mode),
+                "theme": thm if thm in _VALID_THEMES else "auto",
                 "view_mode": str(self._cfg.get("view_mode") or "grid"),
-                "colorblind_mode": bool(self._cfg.get("colorblind_mode", False)),
-                "show_concept_links": bool(self._cfg.get("show_concept_links", True)),
-                "high_yield_only": bool(self._cfg.get("high_yield_only", False)),
+                "palette": pal if pal in _VALID_PALETTES else "anki",
+                "colorblind_mode": pal == "colorblind",
                 "deck_filter": self._deck_filter,
                 "exam_scope": self._exam_scope,
             }
             self.web.eval(f"window.atlasInitPrefs({json.dumps(prefs)});")
 
         def locate_card(self, card: Any) -> None:
-            """Locate a card's topic in Atlas, widening filters if needed."""
+            """Locate a card's topic in Atlas, widening deck/exam filters if needed."""
             col = getattr(self._mw, "col", None)
             if col is None or card is None:
                 return
             try:
                 note = card.note()
                 tags = list(note.tags)
-                dname = col.decks.name(card.did)
+                home_did = getattr(card, "odid", 0) or card.did
+                dname = col.decks.name(home_did)
             except Exception:
                 return
 
+            in_current_deck = _deck_matches_filter(dname, self._deck_filter)
             node_id = locate_primary_node_id(
                 tags,
                 dname,
@@ -714,14 +851,20 @@ def create_atlas_window(mw: Any) -> Any:
                 taxonomy_mode=self._taxonomy_mode,
                 tag_strip_root=self._tag_strip_root,
             )
-            if node_id and node_id in self._loaded_node_ids:
+            if in_current_deck and node_id and node_id in self._loaded_node_ids:
                 self._pending_locate_id = None
-                self.web.eval(f"window.atlasLocateNode({json.dumps(node_id)});")
+                if self._web_ready:
+                    self.web.eval(f"window.atlasLocateNode({json.dumps(node_id)});")
+                else:
+                    self._pending_locate_id = node_id
                 return
 
-            # Try matching under All Decks / All Exams if card wasn't in current filter
             is_step_card = any(
-                t.startswith("#AK_Step1_v12::#FirstAid::") or t.startswith("#AK_Step2_v12::#Subjects::")
+                "::" in t
+                and (
+                    (t.split("::", 2)[0] in ("#AK_Step1_v12", "#AK_Step1_v11") and t.split("::", 2)[1] == "#FirstAid")
+                    or (t.split("::", 2)[0] in ("#AK_Step2_v12", "#AK_Step2_v11", "#AK_Step3_v12") and t.split("::", 2)[1] == "#Subjects")
+                )
                 for t in tags
             )
             fallback_mode = (
@@ -739,14 +882,16 @@ def create_atlas_window(mw: Any) -> Any:
                 tag_strip_root=self._tag_strip_root,
             )
             if not fallback_id:
-                self.web.eval('window.atlasToast("This card has no matching topic in Atlas.");')
+                if self._web_ready:
+                    self.web.eval('window.atlasToast("This card has no matching topic in Atlas.");')
                 return
             self._pending_locate_id = fallback_id
-            if self._loaded_node_ids and fallback_id in self._loaded_node_ids:
+            if in_current_deck and self._loaded_node_ids and fallback_id in self._loaded_node_ids and self._web_ready:
                 self.web.eval(f"window.atlasLocateNode({json.dumps(fallback_id)});")
                 self._pending_locate_id = None
             else:
-                self._load_graph("ALL" if not fallback_id.startswith("L") or self._deck_filter not in ("auto", "ALL") else self._deck_filter, "all")
+                target_deck = self._deck_filter if in_current_deck else "ALL"
+                self._load_graph(target_deck, "all")
 
         def _deliver_payload(self, payload: dict[str, Any]) -> None:
             summary = payload.get("summary") or {}
@@ -754,6 +899,10 @@ def create_atlas_window(mw: Any) -> Any:
             self._use_step_subjects = bool(summary.get("use_step_subjects", True))
             self._taxonomy_mode = str(summary.get("taxonomy_mode") or ("step_subjects" if self._use_step_subjects else "decks"))
             self._tag_strip_root = str(summary.get("tag_strip_root") or "")
+            if not self._web_ready:
+                self._pending_payload = payload
+                return
+            self._pending_payload = None
             encoded = json.dumps(payload, separators=(",", ":"))
             self.web.eval(f"window.atlasReceiveGraph({encoded});")
             if self._pending_locate_id:
@@ -764,7 +913,8 @@ def create_atlas_window(mw: Any) -> Any:
         def _load_graph(self, deck_filter: str, exam_scope: str, force: bool = False) -> None:
             col = getattr(self._mw, "col", None)
             if col is None:
-                self.web.eval('window.atlasShowError("Open an Anki profile to load the Atlas.");')
+                if self._web_ready:
+                    self.web.eval('window.atlasShowError("Open an Anki profile to load Anki Atlas.");')
                 return
 
             self._deck_filter = deck_filter or "auto"
@@ -777,7 +927,8 @@ def create_atlas_window(mw: Any) -> Any:
 
             self._loading_token += 1
             token = self._loading_token
-            self.web.eval("window.atlasSetLoading(true);")
+            if self._web_ready:
+                self.web.eval("window.atlasSetLoading(true);")
 
             req_deck = self._deck_filter
             req_exam = self._exam_scope
@@ -797,16 +948,17 @@ def create_atlas_window(mw: Any) -> Any:
             def _on_failure(err: Exception) -> None:
                 if token != self._loading_token:
                     return
-                self.web.eval(f"window.atlasShowError({json.dumps(str(err))});")
+                if self._web_ready:
+                    self.web.eval(f"window.atlasShowError({json.dumps(str(err))});")
 
             QueryOp(parent=self, op=_op, success=_on_success).failure(_on_failure).run_in_background()
 
         def _on_bridge_cmd(self, cmd: str) -> Any:
             if cmd == "atlas:ready":
-                if not self._initial_load_started:
-                    self._start_initial_load()
-                else:
-                    self._push_prefs()
+                self._web_ready = True
+                self._push_prefs()
+                if self._pending_payload is not None:
+                    self._deliver_payload(self._pending_payload)
             elif cmd.startswith("atlas:filter:"):
                 raw = cmd.split(":", 2)[2]
                 try:
@@ -838,10 +990,11 @@ def create_atlas_window(mw: Any) -> Any:
                 query = str(data.get("query") or "").strip()
                 title = str(data.get("title") or "Study").strip()
                 limit = int(data.get("limit") or 50)
+                order = int(data.get("order") if data.get("order") is not None else DYN_SMALLINT)
                 if col is None or not query:
                     return
                 try:
-                    dname, did, count = create_or_rebuild_cram_deck(col, title, query, limit=limit)
+                    dname, did, count = create_or_rebuild_cram_deck(col, title, query, limit=limit, order=order)
                     if count > 0 and did:
                         col.decks.select(did)
                         self._mw.moveToState("overview")
@@ -852,11 +1005,22 @@ def create_atlas_window(mw: Any) -> Any:
                             self._mw.activateWindow()
                         except Exception:
                             pass
-                        msg = f"Built '{dname}' ({count} cards, non-rescheduling)"
+                        msg = f"Ready: '{dname}' ({count} cards · temporary, won't affect schedule)"
                     else:
-                        msg = "No matching cards found for that study deck."
+                        susp_cnt = 0
+                        try:
+                            susp_cnt = len(col.find_cards(f"({query}) is:suspended"))
+                        except Exception:
+                            susp_cnt = 0
+                        if susp_cnt > 0:
+                            msg = (
+                                f"All {susp_cnt} cards here are suspended — Anki Practice Decks only include active cards. "
+                                "Click Open Gaps to unsuspend first."
+                            )
+                        else:
+                            msg = "No active cards matched that Practice Deck."
                 except Exception as exc:
-                    msg = f"Could not create study deck: {exc}"
+                    msg = f"Could not create Practice Deck: {exc}"
                 self.web.eval(f"window.atlasToast({json.dumps(msg)});")
             elif cmd.startswith("atlas:inspect_node:"):
                 raw = cmd.split(":", 2)[2]
@@ -864,39 +1028,97 @@ def create_atlas_window(mw: Any) -> Any:
                     data = json.loads(raw)
                 except Exception:
                     return
-                col = getattr(self._mw, "col", None)
-                if col is None:
+                if getattr(self._mw, "col", None) is None:
                     return
-                details = inspect_node_in_col(
-                    col,
-                    node_id=str(data.get("id") or ""),
-                    query=str(data.get("query") or ""),
-                    raw_tag=str(data.get("raw") or ""),
-                    query_kind=str(data.get("query_kind") or "tag"),
-                    taxonomy_mode=self._taxonomy_mode,
-                    deck_filter=self._deck_filter,
-                )
-                self.web.eval(f"window.atlasReceiveNodeDetails({json.dumps(details)});")
+                self._inspect_token += 1
+                tok = self._inspect_token
+                nid_req = str(data.get("id") or "")
+                q_req = str(data.get("query") or "")
+                raw_req = str(data.get("raw") or "")
+                qk_req = str(data.get("query_kind") or "tag")
+                tax_mode = self._taxonomy_mode
+                dk_filt = self._deck_filter
+
+                def _inspect_op(c: Any) -> dict[str, Any]:
+                    return inspect_node_in_col(
+                        c,
+                        node_id=nid_req,
+                        query=q_req,
+                        raw_tag=raw_req,
+                        query_kind=qk_req,
+                        taxonomy_mode=tax_mode,
+                        deck_filter=dk_filt,
+                    )
+
+                def _inspect_done(details: dict[str, Any]) -> None:
+                    if tok != self._inspect_token or not self._web_ready:
+                        return
+                    self.web.eval(f"window.atlasReceiveNodeDetails({json.dumps(details)});")
+
+                def _inspect_fail(_err: Exception) -> None:
+                    if tok != self._inspect_token or not self._web_ready:
+                        return
+                    fallback = {
+                        "id": nid_req,
+                        "subtags": [],
+                        "gap_mode": "none",
+                        "gap_sources": [],
+                        "cards": [],
+                        "total_notes": 0,
+                    }
+                    self.web.eval(f"window.atlasReceiveNodeDetails({json.dumps(fallback)});")
+
+                QueryOp(parent=self, op=_inspect_op, success=_inspect_done).failure(_inspect_fail).run_in_background()
             elif cmd.startswith("atlas:search:"):
                 raw = cmd.split(":", 2)[2]
                 try:
                     data = json.loads(raw)
                 except Exception:
                     return
-                col = getattr(self._mw, "col", None)
-                if col is None:
+                if getattr(self._mw, "col", None) is None:
                     return
-                res = search_collection_for_atlas(
-                    col,
-                    query_text=str(data.get("query") or ""),
-                    deck_filter=self._deck_filter,
-                    exam_scope=self._exam_scope,
-                    taxonomy_mode=self._taxonomy_mode,
-                    tag_strip_root=self._tag_strip_root,
-                    loaded_node_ids=self._loaded_node_ids,
-                    token=int(data.get("token") or 0),
-                )
-                self.web.eval(f"window.atlasReceiveSearchResults({json.dumps(res)});")
+                self._search_token += 1
+                s_tok = self._search_token
+                req_tok = int(data.get("token") or 0)
+                q_text = str(data.get("query") or "")
+                dk_filt = self._deck_filter
+                ex_scope = self._exam_scope
+                tax_mode = self._taxonomy_mode
+                strip_root = self._tag_strip_root
+                loaded_ids = set(self._loaded_node_ids)
+
+                def _search_op(c: Any) -> dict[str, Any]:
+                    return search_collection_for_atlas(
+                        c,
+                        query_text=q_text,
+                        deck_filter=dk_filt,
+                        exam_scope=ex_scope,
+                        taxonomy_mode=tax_mode,
+                        tag_strip_root=strip_root,
+                        loaded_node_ids=loaded_ids,
+                        token=req_tok,
+                    )
+
+                def _search_done(res: dict[str, Any]) -> None:
+                    if s_tok != self._search_token or not self._web_ready:
+                        return
+                    self.web.eval(f"window.atlasReceiveSearchResults({json.dumps(res)});")
+
+                def _search_fail(_err: Exception) -> None:
+                    if s_tok != self._search_token or not self._web_ready:
+                        return
+                    fallback = {
+                        "token": req_tok,
+                        "query": q_text.strip(),
+                        "total_notes": 0,
+                        "browser_query": "",
+                        "topics": [],
+                        "subtags": [],
+                        "cards": [],
+                    }
+                    self.web.eval(f"window.atlasReceiveSearchResults({json.dumps(fallback)});")
+
+                QueryOp(parent=self, op=_search_op, success=_search_done).failure(_search_fail).run_in_background()
             elif cmd.startswith("atlas:prefs:"):
                 raw = cmd.split(":", 2)[2]
                 try:
@@ -904,12 +1126,12 @@ def create_atlas_window(mw: Any) -> Any:
                 except Exception:
                     return
                 allowed: dict[str, Any] = {}
-                if "show_concept_links" in data:
-                    allowed["show_concept_links"] = bool(data["show_concept_links"])
-                if "high_yield_only" in data:
-                    allowed["high_yield_only"] = bool(data["high_yield_only"])
-                if "colorblind_mode" in data:
-                    allowed["colorblind_mode"] = bool(data["colorblind_mode"])
+                if "palette" in data and data["palette"] in _VALID_PALETTES:
+                    allowed["palette"] = data["palette"]
+                elif "colorblind_mode" in data:
+                    allowed["palette"] = "colorblind" if bool(data["colorblind_mode"]) else "anki"
+                if "theme" in data and data["theme"] in _VALID_THEMES:
+                    allowed["theme"] = data["theme"]
                 if "view_mode" in data and data["view_mode"] in ("grid", "2d", "3d"):
                     allowed["view_mode"] = data["view_mode"]
                 if "deck_filter" in data and isinstance(data["deck_filter"], str):

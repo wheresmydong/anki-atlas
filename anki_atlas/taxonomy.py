@@ -1,4 +1,4 @@
-"""Pure-Python tag/deck taxonomy, unified Step 1+2 subject mapping, and filter helpers.
+"""Pure-Python tag/deck taxonomy, Step 1+2 subject mapping, medical synonyms, and filter helpers.
 
 Kept free of ``aqt`` imports so unit tests run under plain ``python3``.
 """
@@ -28,11 +28,17 @@ OVERLAY_RESOURCES = (
     ("#AK_Step1_v12::#Bootcamp", "Bootcamp"),
     ("#AK_Step1_v12::#UWorld", "UWorld (Step 1)"),
     ("#AK_Step2_v12::#UWorld", "UWorld (Step 2)"),
-    ("#AK_Step1_v12::#AMBOSS", "AMBOSS"),
-    ("#AK_Step1_v12::#NBME", "NBME"),
+    ("#AK_Step1_v12::#AMBOSS", "AMBOSS (Step 1)"),
+    ("#AK_Step2_v12::#AMBOSS", "AMBOSS (Step 2)"),
+    ("#AK_Step1_v12::#NBME", "NBME (Step 1)"),
+    ("#AK_Step2_v12::#NBME", "NBME (Step 2)"),
+    ("#AK_Step2_v12::#B&B", "Boards & Beyond (Step 2)"),
+    ("#AK_Step2_v12::#OME", "OnlineMedEd"),
+    ("#AK_Step2_v12::#CMS", "CMS Forms"),
+    ("#AK_Step2_v12::#DivineIntervention", "Divine Intervention"),
 )
 
-# Canonical 17-subject unified map across AnKing Step 1 (#FirstAid) & Step 2 (#Subjects)
+# Canonical unified subject maps across AnKing Step 1 (#FirstAid) & Step 2 (#Subjects)
 STEP1_SUBJECT_MAP = {
     "01_Biochem": "Biochemistry",
     "02_Immunology": "Immunology",
@@ -71,6 +77,39 @@ STEP2_SUBJECT_MAP = {
     "*Pharm_Extra": "Pharmacology",
 }
 
+_STEP1_TAG_ROOTS = frozenset({"#AK_Step1_v12", "#AK_Step1_v11"})
+_STEP2_TAG_ROOTS = frozenset({"#AK_Step2_v12", "#AK_Step2_v11", "#AK_Step3_v12"})
+
+# Subtopic keywords under Step 2's combined Immunology_&_Pathology tree that belong in Pathology
+_STEP2_PATHOLOGY_HINTS = (
+    "pathol",
+    "neoplas",
+    "necros",
+    "cell_injury",
+    "cell-injury",
+    "inflam",
+    "amyloid",
+    "wound",
+    "repair",
+    "hemodynam",
+    "thromb",
+    "embol",
+    "shock",
+    "edema",
+    "granuloma",
+    "carcinoma",
+    "sarcoma",
+    "tumor",
+    "cancer",
+    "metastas",
+    "apoptos",
+    "atrophy",
+    "hypertrophy",
+    "metaplasia",
+    "dysplasia",
+    "oncolog",
+)
+
 PRESERVED_ACRONYMS = {
     "gi", "msk", "cns", "pns", "pth", "dna", "rna", "mrna", "trna", "rrna",
     "hiv", "aids", "copd", "gerd", "ecg", "ekg", "b&b", "ent", "ob", "gyn",
@@ -84,10 +123,151 @@ PRESERVED_ACRONYMS = {
     "pkd", "rta", "men", "pcos", "bph", "psa", "er", "pr", "her2", "brca",
     "ms", "als", "mg", "gbs", "tia", "cva", "sah", "sdh", "edh", "icp",
     "nmda", "gaba", "ach", "da", "ne", "tnf", "il", "ifn", "tgf", "egf",
-    "vegf", "pdgf", "hsk", "nbme", "usmle", "anki",
+    "vegf", "pdgf", "hsk", "nbme", "usmle", "anki", "raas", "sglt2", "arni",
+    "mra", "gdmt", "stemi", "nstemi", "afib", "svt", "vtach", "vfib",
 }
 
+# Offline medical synonym groups for search recall and semantic concept grouping.
+# Each tuple groups closely related clinical/preclinical terms under one canonical root (index 0).
+MEDICAL_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("cardiac", "cardio", "cardiology", "cardiovascular", "heart", "myocardial", "myocardium"),
+    ("renal", "nephro", "nephrology", "kidney", "kidneys", "glomerular", "glomerulus", "nephron"),
+    ("pulmonary", "pulm", "pulmonology", "lung", "lungs", "respiratory", "bronchial", "alveolar"),
+    ("hepatic", "hepato", "hepatology", "liver", "biliary", "cirrhosis"),
+    ("neurologic", "neuro", "neurology", "brain", "cerebral", "nervous", "cns"),
+    ("dermal", "derm", "dermatology", "skin", "cutaneous", "epidermal"),
+    ("hematologic", "heme", "hemato", "hematology", "anemia", "erythroid"),
+    ("endocrine", "endo", "endocrinology", "hormone", "hormonal"),
+    ("gastrointestinal", "gastro", "gastroenterology", "bowel", "intestinal", "intestine", "gut", "enteric"),
+    ("musculoskeletal", "msk", "ortho", "orthopedic", "orthopedics", "bone", "skeletal", "osteo"),
+    ("reproductive", "repro", "obgyn", "obstetric", "obstetrics", "gynecology", "gynecologic"),
+    ("psychiatric", "psych", "psychiatry", "behavioral"),
+    ("hypertension", "htn", "hypertensive"),
+    ("diabetes", "diabetic", "t1dm", "t2dm", "hyperglycemia"),
+    ("infarction", "infarct", "stemi", "nstemi", "ischemia", "ischemic"),
+    ("arrhythmia", "afib", "fibrillation", "flutter", "tachycardia", "bradycardia"),
+    ("thrombosis", "dvt", "thrombus", "thromboembolism", "embolism", "embolus"),
+    ("copd", "emphysema", "bronchitis"),
+    ("lupus", "sle"),
+    ("rheumatoid", "arthritis"),
+    ("crohn", "colitis", "ibd"),
+    ("tuberculosis", "mycobacterium", "mycobacterial"),
+    ("reflux", "gerd"),
+    ("parathyroid", "pth", "hyperparathyroidism", "hypoparathyroidism"),
+    ("calcitriol", "vitd", "cholecalciferol", "ergocalciferol"),
+    ("rickets", "osteomalacia"),
+    ("calcium", "hypocalcemia", "hypercalcemia"),
+    ("potassium", "hyperkalemia", "hypokalemia"),
+    ("sodium", "hypernatremia", "hyponatremia"),
+    ("antibiotic", "antibiotics", "antimicrobial", "abx"),
+    ("nsaid", "nsaids", "ibuprofen", "naproxen", "aspirin", "indomethacin"),
+    ("ssri", "ssris", "fluoxetine", "sertraline", "citalopram", "serotonin"),
+    ("acei", "lisinopril", "enalapril", "captopril"),
+    ("arb", "losartan", "valsartan", "candesartan"),
+    ("ccb", "amlodipine", "nifedipine", "verapamil", "diltiazem"),
+    ("diuretic", "diuretics", "furosemide", "hydrochlorothiazide", "thiazide", "spironolactone"),
+    ("statin", "statins", "atorvastatin", "rosuvastatin", "simvastatin"),
+    ("anticoagulant", "warfarin", "heparin", "enoxaparin", "apixaban", "rivaroxaban"),
+    ("glucocorticoid", "glucocorticoids", "corticosteroid", "steroid", "steroids", "cortisol", "prednisone"),
+    ("insulin", "metformin", "sulfonylurea"),
+    ("hepatitis", "hbv", "hcv"),
+    ("staphylococcus", "staph", "mrsa"),
+    ("streptococcus", "strep", "pneumococcus"),
+    ("clostridium", "clostridioides", "cdiff"),
+    ("necrosis", "necrotic", "gangrene", "gangrenous"),
+    ("neoplasm", "neoplasia", "carcinoma", "sarcoma", "tumor", "cancer", "malignancy", "malignant"),
+    ("edema", "anasarca"),
+    ("jaundice", "icterus", "hyperbilirubinemia", "bilirubin"),
+    ("thyroid", "hypothyroidism", "hyperthyroidism", "tsh", "levothyroxine", "graves", "hashimoto"),
+    ("adrenal", "aldosterone", "pheochromocytoma", "cushing", "addison"),
+    ("pancreas", "pancreatitis", "pancreatic"),
+    ("asthma", "bronchospasm", "albuterol"),
+    ("pneumonia", "pneumonitis"),
+    ("meningitis", "encephalitis"),
+    ("stroke", "cva", "tia", "cerebrovascular"),
+    ("seizure", "seizures", "epilepsy", "epileptic", "anticonvulsant"),
+    ("cobalamin", "b12"),
+    ("folate", "folic"),
+    ("proteinuria", "nephrotic", "podocyte", "hypoalbuminemia"),
+    ("hematuria", "nephritic", "glomerulonephritis"),
+)
+
+_SYNONYM_TO_CANON: dict[str, str] = {}
+_CANON_TO_SYNONYMS: dict[str, tuple[str, ...]] = {}
+for _grp in MEDICAL_SYNONYM_GROUPS:
+    _canon = _grp[0]
+    _CANON_TO_SYNONYMS[_canon] = _grp
+    for _term in _grp:
+        _SYNONYM_TO_CANON[_term] = _canon
+
 _PREFIX_NUM_RE = re.compile(r"^\d+[a-z]?[_\-.]+")
+
+
+def stem_token(word: str) -> str:
+    """Conservative offline English + medical suffix stemmer."""
+    w = (word or "").strip().lower()
+    if len(w) <= 4:
+        return w
+    if w in _SYNONYM_TO_CANON:
+        return w
+    if w.endswith("ies") and len(w) >= 6:
+        return w[:-3] + "y"
+    if w.endswith("ations") and len(w) >= 9:
+        return w[:-6]
+    if w.endswith("ation") and len(w) >= 8:
+        return w[:-5]
+    if w.endswith("ing") and len(w) >= 7:
+        return w[:-3]
+    if w.endswith("ed") and len(w) >= 6 and not w.endswith("eed"):
+        return w[:-2]
+    if w.endswith("es") and len(w) >= 6 and w[-3] in ("s", "x", "z", "h"):
+        return w[:-2]
+    if w.endswith("s") and len(w) >= 5 and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    if w.endswith("e") and len(w) >= 6 and not w.endswith(("ee", "ie")):
+        return w[:-1]
+    return w
+
+
+def canonical_concept_key(token: str) -> str:
+    """Map a cleaned token to a canonical concept key using medical synonyms + stemming."""
+    w = (token or "").strip().lower()
+    if not w:
+        return ""
+    if w in _SYNONYM_TO_CANON:
+        return _SYNONYM_TO_CANON[w]
+    st = stem_token(w)
+    if st in _SYNONYM_TO_CANON:
+        return _SYNONYM_TO_CANON[st]
+    return st
+
+
+def expand_query_terms(words: Iterable[str]) -> list[tuple[str, str, list[str]]]:
+    """Return ``(exact_low, stem, ordered_synonyms)`` tuples for each search word."""
+    out: list[tuple[str, str, list[str]]] = []
+    for raw in words:
+        w = (raw or "").strip().lower()
+        if not w:
+            continue
+        st = stem_token(w)
+        syns: list[str] = []
+        seen: set[str] = set()
+        for base in (w, st):
+            if base and base not in seen:
+                seen.add(base)
+                syns.append(base)
+        canon = _SYNONYM_TO_CANON.get(w) or _SYNONYM_TO_CANON.get(st)
+        if canon:
+            for s in _CANON_TO_SYNONYMS.get(canon, ()):
+                if s not in seen:
+                    seen.add(s)
+                    syns.append(s)
+                ss = stem_token(s)
+                if ss and ss not in seen:
+                    seen.add(ss)
+                    syns.append(ss)
+        out.append((w, st, syns))
+    return out
 
 
 def clean_label(raw: str) -> str:
@@ -133,6 +313,17 @@ def escape_anki_tag(tag: str) -> str:
     return f"tag:{escaped}"
 
 
+def escape_anki_wildcard(term: str) -> str:
+    """Escape a word for safe use inside an Anki ``tag:*term*`` wildcard clause."""
+    return (
+        (term or "")
+        .replace("\\", "\\\\")
+        .replace('"', "")
+        .replace("*", "\\*")
+        .replace("_", "\\_")
+    )
+
+
 def escape_anki_deck(deck_name: str) -> str:
     """Format an Anki deck name for Browser search matching."""
     escaped = deck_name.replace("\\", "\\\\").replace('"', '\\"')
@@ -166,6 +357,9 @@ _UTILITY_TAG_EXACT = {
     "ankihub",
     "delete",
     "deleted",
+    "todo",
+    "temp",
+    "unsuspended",
 }
 
 
@@ -233,7 +427,14 @@ def detect_deck_options(
     # Add top-level decks and AnKing depth-2 subdecks (skipping empty & temp Filtered Decks)
     seen = {o["id"] for o in options}
     top_decks = sorted(
-        (d for d in rollup_counts if "::" not in d and not d.startswith("Filtered Deck")),
+        (
+            d
+            for d in rollup_counts
+            if "::" not in d
+            and not d.startswith("Filtered Deck")
+            and not d.startswith("Atlas Study")
+            and not d.startswith("Atlas Practice")
+        ),
         key=lambda d: (-rollup_counts[d], d),
     )
     for d in top_decks:
@@ -260,6 +461,16 @@ def detect_deck_options(
     return options, default_deck
 
 
+def _resolve_step2_subject(raw_sys: str, segs: list[str]) -> str:
+    """Resolve Step 2 subject cleanly, routing Pathology subtopics out of Immunology_&_Pathology."""
+    if raw_sys == "Immunology_&_Pathology":
+        joined = " ".join(segs).lower()
+        if any(hint in joined for hint in _STEP2_PATHOLOGY_HINTS):
+            return "Pathology"
+        return "Immunology"
+    return STEP2_SUBJECT_MAP.get(raw_sys) or clean_label(raw_sys)
+
+
 def extract_step_paths(tags: list[str], exam_scope: str = "all") -> list[list[tuple[str, str, str]]]:
     """Extract unified 1..3-level subject paths for Step 1, Step 2, or unified All.
 
@@ -272,19 +483,19 @@ def extract_step_paths(tags: list[str], exam_scope: str = "all") -> list[list[tu
 
     for t in tags:
         parts = t.split("::")
-        if include_s1 and len(parts) >= 3 and parts[0] == "#AK_Step1_v12" and parts[1] == "#FirstAid":
+        if include_s1 and len(parts) >= 3 and parts[0] in _STEP1_TAG_ROOTS and parts[1] == "#FirstAid":
             raw_sys = parts[2]
             subj = STEP1_SUBJECT_MAP.get(raw_sys) or clean_label(raw_sys)
             segs = parts[3:5]
-            base_prefix = f"#AK_Step1_v12::#FirstAid::{raw_sys}"
+            base_prefix = f"{parts[0]}::#FirstAid::{raw_sys}"
             exam_tag = "S1"
-        elif include_s2 and len(parts) >= 3 and parts[0] == "#AK_Step2_v12" and parts[1] == "#Subjects":
+        elif include_s2 and len(parts) >= 3 and parts[0] in _STEP2_TAG_ROOTS and parts[1] == "#Subjects":
             raw_sys = parts[2]
             if raw_sys == "*Memes":
                 continue
-            subj = STEP2_SUBJECT_MAP.get(raw_sys) or clean_label(raw_sys)
             segs = parts[3:5]
-            base_prefix = f"#AK_Step2_v12::#Subjects::{raw_sys}"
+            subj = _resolve_step2_subject(raw_sys, segs)
+            base_prefix = f"{parts[0]}::#Subjects::{raw_sys}"
             exam_tag = "S2"
         else:
             continue
@@ -349,10 +560,12 @@ def detect_lenses(notes_tags: Iterable[list[str]], decks_map: dict[int, str] | N
                 low = t.lower()
                 if "1-highyield" in low or "2-relativelyhighyield" in low:
                     has_yield = True
-            if t.startswith("#AK_Step1_v12::#FirstAid::"):
-                has_s1 = True
-            elif t.startswith("#AK_Step2_v12::#Subjects::"):
-                has_s2 = True
+            if "::" in t:
+                parts = t.split("::", 2)
+                if len(parts) >= 3 and parts[0] in _STEP1_TAG_ROOTS and parts[1] == "#FirstAid":
+                    has_s1 = True
+                elif len(parts) >= 3 and parts[0] in _STEP2_TAG_ROOTS and parts[1] == "#Subjects":
+                    has_s2 = True
         if has_s1 and has_s2 and has_yield:
             break
     lenses = []

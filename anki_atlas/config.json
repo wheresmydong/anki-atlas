@@ -2,9 +2,8 @@
     "deck_filter": "auto",
     "exam_scope": "all",
     "view_mode": "grid",
-    "colorblind_mode": false,
-    "show_concept_links": true,
-    "high_yield_only": false,
+    "theme": "auto",
+    "palette": "anki",
     "window_width": 1340,
     "window_height": 860
 }

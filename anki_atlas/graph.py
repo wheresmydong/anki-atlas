@@ -1,4 +1,4 @@
-"""Pure-Python graph builder, mastery/gap metrics, bridges, and TF-IDF similarity.
+"""Pure-Python graph builder, mastery/gap metrics, bridges, overlays, and semantic concept links.
 
 Zero ``aqt`` imports so the full engine runs and tests under plain ``python3``.
 """
@@ -14,6 +14,7 @@ from typing import Any
 
 from .taxonomy import (
     OVERLAY_RESOURCES,
+    canonical_concept_key,
     clean_label,
     detect_deck_options,
     detect_generic_tag_config,
@@ -27,13 +28,15 @@ from .taxonomy import (
     is_utility_tag,
 )
 
-# Regexes for cleaning AnKing / Anki note text before TF-IDF
+# Regexes for cleaning AnKing / Anki note text before semantic indexing
+_STYLE_BLOCK_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
+_SCRIPT_BLOCK_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
 _SOUND_RE = re.compile(r"\[sound:[^\]]*\]", re.IGNORECASE)
 _CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::[^{}]*)?\}\}", re.DOTALL)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _TOKEN_RE = re.compile(r"[a-z][a-z0-9-]{2,}")
 
-# Stopwords: common English + generic medical/AnKing card boilerplate
+# Stopwords: common English + generic medical/AnKing card boilerplate + CSS tokens
 STOPWORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
     "have", "has", "had", "not", "but", "can", "will", "into", "than", "then",
@@ -51,7 +54,7 @@ STOPWORDS = frozenset({
     "treatment", "treat", "treated", "treating", "therapy", "therapies",
     "increased", "increase", "increases", "increasing", "decreased", "decrease",
     "decreases", "decreasing", "elevated", "reduced", "high", "low", "normal",
-    "abnormal", "common", "commonly", "most", "usually", "often", "rare",
+    "abnormal", "common", "commonly", "usually", "often", "rare",
     "rarely", "typically", "seen", "found", "shows", "show", "shown", "occurs",
     "occur", "occurring", "result", "results", "resulting", "leads", "lead",
     "leading", "characteristic", "characterized", "classic", "classically",
@@ -77,17 +80,24 @@ STOPWORDS = frozenset({
     "male", "female", "men", "women", "child", "children", "infant", "infants",
     "adult", "adults", "age", "years", "old", "young", "day", "days", "week",
     "weeks", "month", "months", "time", "hours", "onset", "course",
-    # HTML / AnKing boilerplate leftovers
+    # HTML / CSS / AnKing boilerplate leftovers
     "note", "notes", "extra", "image", "images", "figure", "fig", "table",
-    "chart", "diagram", "video", "sketchy", "firstaid", "first", "aid",
+    "chart", "diagram", "video", "sketchy", "firstaid", "aid",
     "pathoma", "uworld", "amboss", "boards", "beyond", "physeo", "bootcamp",
     "pixorize", "nbme", "anki", "anking", "nbsp", "amp", "quot", "resizer",
-    "width", "height", "style", "class", "src", "jpg", "png", "gif", "svg",
+    "width", "height", "style", "src", "jpg", "png", "gif", "svg",
     "div", "span", "strong", "href", "http", "https", "com", "www",
+    "font", "family", "color", "background", "border", "margin", "padding",
+    "solid", "center", "left", "right", "none", "auto", "inline", "flex",
+    "bold", "italic", "sans", "serif", "arial", "helvetica", "align",
+    "display", "position", "relative", "absolute", "overflow", "radius",
+    "rgba", "rgb", "important", "text", "card",
 })
 
+_MAX_OVERLAYS = 30
 
-def extract_clean_tokens(flds_str: str, max_chars: int = 750) -> list[str]:
+
+def extract_clean_tokens(flds_str: str, max_chars: int = 2400) -> list[str]:
     """Extract clean medical/concept tokens from a note's Text + Extra fields."""
     if not flds_str:
         return []
@@ -96,10 +106,16 @@ def extract_clean_tokens(flds_str: str, max_chars: int = 750) -> list[str]:
     if len(parts) > 1 and parts[1]:
         raw = f"{raw} {parts[1]}"
     raw = raw[:max_chars]
+    # Strip <style> and <script> inner text before removing tags so CSS never leaks in
+    raw = _STYLE_BLOCK_RE.sub(" ", raw)
+    raw = _SCRIPT_BLOCK_RE.sub(" ", raw)
     raw = _SOUND_RE.sub(" ", raw)
-    # Unwrap nested cloze if any (1-2 passes)
-    raw = _CLOZE_RE.sub(r" \1 ", raw)
-    raw = _CLOZE_RE.sub(r" \1 ", raw)
+    # Unwrap nested cloze (up to 3 passes)
+    for _ in range(3):
+        updated = _CLOZE_RE.sub(r" \1 ", raw)
+        if updated == raw:
+            break
+        raw = updated
     raw = _HTML_TAG_RE.sub(" ", raw)
     raw = html.unescape(raw).lower()
     tokens = []
@@ -122,6 +138,12 @@ def _format_raw_term(raw: str | list[str], query_kind: str) -> str:
     return escape_anki_deck(raw) if query_kind == "deck" else escape_anki_tag(raw)
 
 
+def _is_anking_raw(raw: str | list[str]) -> bool:
+    if isinstance(raw, (list, tuple, set)):
+        return any(str(r).startswith("#AK_Step") for r in raw)
+    return str(raw).startswith("#AK_Step")
+
+
 def build_browser_query(raw: str | list[str], query_kind: str, mode: str, deck_prefix: str = "") -> str:
     """Build an exact Anki Browser search query for a node and action mode."""
     base = _format_raw_term(raw, query_kind)
@@ -132,11 +154,14 @@ def build_browser_query(raw: str | list[str], query_kind: str, mode: str, deck_p
     if mode == "suspended":
         return f"{base} is:suspended"
     if mode == "hy_suspended":
-        hy1 = escape_anki_tag("#AK_Step1_v12::#Low/HighYield::1-HighYield")
-        hy2 = escape_anki_tag("#AK_Step1_v12::#Low/HighYield::2-RelativelyHighYield")
-        return f"{base} is:suspended ({hy1} OR {hy2})"
+        if _is_anking_raw(raw):
+            # Matches both #Low/HighYield and ^HighYield across Step 1 & Step 2 AnKing tags
+            return f"{base} is:suspended (tag:*::1-HighYield* OR tag:*::2-RelativelyHighYield*)"
+        return f"{base} is:suspended (tag:*high\\_yield* OR tag:*high-yield* OR tag:*highyield*)"
     if mode == "weak":
-        return f"{base} is:review prop:lapses>=2"
+        return f"{base} -is:suspended -is:new (prop:lapses>=2 OR tag:leech)"
+    if mode == "due":
+        return f"{base} is:due"
     return base
 
 
@@ -146,20 +171,49 @@ def build_edge_query(
     query_kind: str,
     shared_tag: str = "",
     deck_prefix: str = "",
+    query_kind_b: str | None = None,
 ) -> str:
     """Build an Anki Browser search query for the cards bridging two topics."""
-    if query_kind == "deck":
+    qk_b = query_kind_b or query_kind
+    if query_kind == "deck" and qk_b == "deck":
         da = _format_raw_term(raw_a, "deck")
         db = _format_raw_term(raw_b, "deck")
         if shared_tag:
             return f"({da} OR {db}) {escape_anki_tag(shared_tag)}"
         return f"{da} OR {db}"
-    ta = _format_raw_term(raw_a, "tag")
-    tb = _format_raw_term(raw_b, "tag")
-    base = f"{ta} {tb}"
-    if deck_prefix and deck_prefix != "ALL":
+    ta = _format_raw_term(raw_a, query_kind)
+    tb = _format_raw_term(raw_b, qk_b)
+    base = f"{ta} {tb}".strip()
+    if deck_prefix and deck_prefix != "ALL" and query_kind != "deck" and qk_b != "deck":
         return f"{escape_anki_deck(deck_prefix)} {base}"
     return base
+
+
+def _build_concept_edge_query(
+    meta_u: dict[str, Any],
+    meta_v: dict[str, Any],
+    words: list[str],
+    deck_prefix: str = "",
+) -> str:
+    """Build a clickable Anki Browser query showing cards behind a Related Topics match."""
+    qk_u = meta_u.get("query_kind", "tag")
+    qk_v = meta_v.get("query_kind", "tag")
+    qa = _format_raw_term(meta_u.get("raw_list") or meta_u.get("raw", ""), qk_u)
+    qb = _format_raw_term(meta_v.get("raw_list") or meta_v.get("raw", ""), qk_v)
+    topic_terms = [q for q in (qa, qb) if q]
+    if not topic_terms:
+        return ""
+    topic_clause = topic_terms[0] if len(topic_terms) == 1 else f"({' OR '.join(topic_terms)})"
+    clean_words = [re.sub(r'[^a-zA-Z0-9-]', '', w) for w in words[:3] if w]
+    clean_words = [w for w in clean_words if len(w) >= 3]
+    parts = []
+    if deck_prefix and deck_prefix != "ALL" and qk_u != "deck" and qk_v != "deck":
+        parts.append(escape_anki_deck(deck_prefix))
+    parts.append(topic_clause)
+    if clean_words:
+        term_clause = clean_words[0] if len(clean_words) == 1 else f"({' OR '.join(clean_words)})"
+        parts.append(term_clause)
+    return " ".join(parts)
 
 
 def _aggregate_notes(
@@ -167,13 +221,14 @@ def _aggregate_notes(
     cards_rows: list[tuple[int, int, int, int, int, int, int]],
     revlog_recent: dict[int, int] | None = None,
     now_ms: int | None = None,
+    due_cids: set[int] | None = None,
 ) -> tuple[dict[int, list[int]], dict[int, list[str]], dict[int, int], dict[int, set[int]]]:
-    """Aggregate card states and recent momentum per note ID without double-counting.
+    """Aggregate card states, due counts, and recent momentum per note ID without double-counting.
 
     Returns:
       note_stats: nid -> [0:total, 1:mature, 2:young, 3:new, 4:suspended,
                           5:hy_total, 6:hy_suspended, 7:lapses_sum, 8:active,
-                          9:leeches, 10:weak_cards, 11:rev_7d, 12:rev_30d]
+                          9:leeches, 10:weak_cards, 11:rev_7d, 12:rev_30d, 13:due_cards]
       note_tags:  nid -> list[str]
       note_did:   nid -> primary did (first card's deck id)
       note_dids:  nid -> set of all dids among filtered cards
@@ -186,15 +241,18 @@ def _aggregate_notes(
     cut_7d = cur_ms - 7 * 86400 * 1000
     cut_30d = cur_ms - 30 * 86400 * 1000
     rev_map = revlog_recent or {}
+    due_set = due_cids or set()
 
     for cid, nid, did, queue, ivl, lapses, _factor in cards_rows:
         st = note_stats.get(nid)
         if st is None:
-            st = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            st = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
             note_stats[nid] = st
             note_did[nid] = did
         note_dids[nid].add(did)
         st[0] += 1  # total
+        if cid in due_set and queue != -1:
+            st[13] += 1  # due today / overdue (exact match to Anki is:due)
         if queue == -1:
             st[4] += 1  # suspended
         elif queue == 2:
@@ -219,13 +277,23 @@ def _aggregate_notes(
         elif queue == 0:
             st[3] += 1  # new
         else:
-            # Buried (-2, -3): classify by interval so totals reconcile cleanly
+            # Buried (-2, -3): classify by interval so totals & weak counts reconcile with Browser
             if ivl >= 21:
                 st[1] += 1
                 st[8] += 1
+                st[7] += lapses
+                if lapses >= 4:
+                    st[9] += 1
+                if lapses >= 2:
+                    st[10] += 1
             elif ivl > 0:
                 st[2] += 1
                 st[8] += 1
+                st[7] += lapses
+                if lapses >= 4:
+                    st[9] += 1
+                if lapses >= 2:
+                    st[10] += 1
             else:
                 st[3] += 1
 
@@ -247,10 +315,9 @@ def _aggregate_notes(
             st[5] = st[0]  # hy_total
             st[6] = st[4]  # hy_suspended
         if is_leech_note(tags) and st[8] > 0:
-            if st[9] == 0:
-                st[9] = 1
-            if st[10] == 0:
-                st[10] = 1
+            # Matches Browser query: -is:suspended -is:new (prop:lapses>=2 OR tag:leech)
+            st[9] = max(st[9], st[8])
+            st[10] = max(st[10], st[8])
 
     return note_stats, note_tags, note_did, note_dids
 
@@ -274,7 +341,6 @@ def _compute_shared_edges(
     for nids_nodes in nids_to_nodes.values():
         if len(nids_nodes) < 2:
             continue
-        # Deduplicate & sort once
         uniq = sorted(set(nids_nodes))
         k = len(uniq)
         for i in range(k):
@@ -292,7 +358,6 @@ def _compute_shared_edges(
             continue
         strength = shared / math.sqrt(len_u * len_v)
         cross_parent = node_meta[u].get("parent_id") != node_meta[v].get("parent_id")
-        # Slightly prioritize cross-parent bridges at L2/L3 so cross-system links stay visible
         rank_score = strength * (1.25 if cross_parent else 1.0)
         candidates.append((rank_score, strength, shared, u, v))
 
@@ -314,7 +379,13 @@ def _compute_shared_edges(
             "shared": shared,
             "strength": round(min(1.0, strength), 4),
             "terms": [],
-            "query": build_edge_query(meta_u["raw_list"], meta_v["raw_list"], meta_u["query_kind"], deck_prefix=deck_prefix),
+            "query": build_edge_query(
+                meta_u["raw_list"],
+                meta_v["raw_list"],
+                meta_u["query_kind"],
+                deck_prefix=deck_prefix,
+                query_kind_b=meta_v["query_kind"],
+            ),
         })
         deg[u] += 1
         deg[v] += 1
@@ -334,13 +405,11 @@ def _compute_deck_tag_bridges(
     max_total: int = 120,
 ) -> list[dict[str, Any]]:
     """Fallback Layer 2 bridges for deck lens using shared tags across decks."""
-    # Map tag -> {node_id: count_of_notes}
     tag_nodes: dict[str, dict[str, int]] = collections.defaultdict(lambda: collections.Counter())
     for node_id, nids in node_nids.items():
         for nid in nids:
             for t in note_tags.get(nid, ()):
-                low = t.lower()
-                if low in ("leech", "marked") or low.startswith("ankihub_"):
+                if is_utility_tag(t):
                     continue
                 tag_nodes[t][node_id] += 1
 
@@ -406,12 +475,12 @@ def _compute_concept_edges(
     node_meta: dict[str, dict[str, Any]],
     existing_shared_pairs_by_level: dict[int, set[tuple[str, str]]],
     target_level: int,
+    deck_prefix: str = "",
 ) -> dict[int, list[dict[str, Any]]]:
-    """Compute Layer 3 offline sparse TF-IDF concept links and roll up to L2/L1."""
+    """Compute offline semantic concept links (Inspector Related Topics) using medical stemming & synonyms."""
     if len(target_nodes) < 2:
         return {1: [], 2: [], 3: []}
 
-    # Invert target nodes by nid so we only tokenize notes inside target nodes
     nid_to_topics: dict[int, list[int]] = collections.defaultdict(list)
     for idx, node_id in enumerate(target_nodes):
         for nid in node_nids[node_id]:
@@ -419,6 +488,8 @@ def _compute_concept_edges(
 
     n_topics = len(target_nodes)
     topic_tf: list[collections.Counter[str]] = [collections.Counter() for _ in range(n_topics)]
+    # Track most common human-readable display surface for each canonical key
+    key_display_counts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
 
     for nid, _tags_str, flds_str in notes_rows:
         t_idxs = nid_to_topics.get(nid)
@@ -427,23 +498,32 @@ def _compute_concept_edges(
         toks = extract_clean_tokens(flds_str)
         if not toks:
             continue
-        # Unique tokens per note prevent single repeated word from distorting topic TF
-        uniq_toks = set(toks)
+        uniq_keys: set[str] = set()
+        for raw_tok in toks:
+            ck = canonical_concept_key(raw_tok)
+            if not ck or len(ck) < 3:
+                continue
+            uniq_keys.add(ck)
+            key_display_counts[ck][raw_tok] += 1
         for tidx in t_idxs:
             c = topic_tf[tidx]
-            for tok in uniq_toks:
-                c[tok] += 1
+            for ck in uniq_keys:
+                c[ck] += 1
 
-    # Document frequency across topics
+    def _display_term(ck: str) -> str:
+        cnts = key_display_counts.get(ck)
+        if not cnts:
+            return ck
+        return cnts.most_common(1)[0][0]
+
     df: collections.Counter[str] = collections.Counter()
     for c in topic_tf:
-        for tok in c:
-            df[tok] += 1
+        for ck in c:
+            df[ck] += 1
 
-    max_df = max(2, int(0.25 * n_topics)) if n_topics >= 12 else max(2, n_topics - 1)
+    max_df = max(2, int(0.28 * n_topics)) if n_topics >= 12 else max(2, n_topics)
     min_df = 2
 
-    # Build normalized sparse TF-IDF vectors (top 28 terms per topic)
     topic_vecs: list[dict[str, float]] = []
     inverted: dict[str, list[tuple[int, float]]] = collections.defaultdict(list)
 
@@ -452,33 +532,32 @@ def _compute_concept_edges(
             topic_vecs.append({})
             continue
         scored = []
-        for tok, tf in c.items():
-            d = df[tok]
+        for ck, tf in c.items():
+            d = df[ck]
             if d < min_df or d > max_df:
                 continue
             idf = math.log((n_topics + 1) / (d + 0.5))
             w = (1.0 + math.log(tf)) * idf
-            scored.append((w, tok))
+            scored.append((w, ck))
         scored.sort(reverse=True)
-        top_terms = scored[:28]
+        top_terms = scored[:30]
         norm = math.sqrt(sum(w * w for w, _ in top_terms))
         if norm <= 0:
             topic_vecs.append({})
             continue
         vec: dict[str, float] = {}
-        for w, tok in top_terms:
+        for w, ck in top_terms:
             nw = w / norm
-            vec[tok] = nw
-            inverted[tok].append((tidx, nw))
+            vec[ck] = nw
+            inverted[ck].append((tidx, nw))
         topic_vecs.append(vec)
 
-    # Accumulate pairwise cosine dot-products and per-term contributions
     max_posting = 80 if n_topics > 80 else n_topics + 1
     pair_dot: dict[tuple[int, int], float] = collections.defaultdict(float)
     pair_shared_cnt: collections.Counter[tuple[int, int]] = collections.Counter()
     pair_terms: dict[tuple[int, int], list[tuple[float, str]]] = collections.defaultdict(list)
 
-    for tok, postings in inverted.items():
+    for ck, postings in inverted.items():
         if len(postings) < 2 or len(postings) > max_posting:
             continue
         m = len(postings)
@@ -490,9 +569,9 @@ def _compute_concept_edges(
                 contrib = wi * wj
                 pair_dot[key] += contrib
                 pair_shared_cnt[key] += 1
-                pair_terms[key].append((contrib, tok))
+                pair_terms[key].append((contrib, ck))
 
-    min_sim = 0.16 if n_topics >= 12 else 0.12
+    min_sim = 0.16 if n_topics >= 12 else 0.10
     shared_pairs_target = existing_shared_pairs_by_level.get(target_level, set())
 
     raw_links = []
@@ -505,7 +584,7 @@ def _compute_concept_edges(
         if canon in shared_pairs_target:
             continue
         terms_ranked = sorted(pair_terms[(i, j)], reverse=True)
-        top_words = [t for _c, t in terms_ranked[:3]]
+        top_words = [_display_term(ck) for _c, ck in terms_ranked[:3]]
         cross_parent = node_meta[u].get("parent_id") != node_meta[v].get("parent_id")
         rank = sim * (1.2 if cross_parent else 1.0)
         raw_links.append((rank, sim, canon[0], canon[1], top_words))
@@ -516,7 +595,7 @@ def _compute_concept_edges(
     max_total_target = 600 if target_level == 3 else 180
     target_edges: list[dict[str, Any]] = []
     for _rank, sim, u, v, words in raw_links:
-        if deg[u] >= 4 or deg[v] >= 4:
+        if deg[u] >= 5 or deg[v] >= 5:
             continue
         target_edges.append({
             "id": f"E3:{target_level}:{u}|{v}",
@@ -527,7 +606,7 @@ def _compute_concept_edges(
             "shared": 0,
             "strength": round(min(1.0, sim), 4),
             "terms": words,
-            "query": "",
+            "query": _build_concept_edge_query(node_meta[u], node_meta[v], words, deck_prefix=deck_prefix),
         })
         deg[u] += 1
         deg[v] += 1
@@ -537,7 +616,7 @@ def _compute_concept_edges(
     result: dict[int, list[dict[str, Any]]] = {1: [], 2: [], 3: []}
     result[target_level] = target_edges
 
-    # Roll up concept links to ancestor levels (e.g. L3 -> L2 -> L1)
+    # Roll up concept links to ancestor levels (L3 -> L2 -> L1)
     def _ancestor_at(node_id: str, desired_level: int) -> str | None:
         cur = node_id
         while cur and cur in node_meta:
@@ -557,7 +636,6 @@ def _compute_concept_edges(
         agg_hits: collections.Counter[tuple[str, str]] = collections.Counter()
         agg_terms: dict[tuple[str, str], collections.Counter[str]] = collections.defaultdict(collections.Counter)
 
-        # Use top raw_links (capped for speed & relevance)
         for _rank, sim, u, v, words in raw_links[:2500]:
             au = _ancestor_at(u, anc_level)
             av = _ancestor_at(v, anc_level)
@@ -584,7 +662,7 @@ def _compute_concept_edges(
         anc_deg: collections.Counter[str] = collections.Counter()
         anc_edges: list[dict[str, Any]] = []
         max_anc = 36 if anc_level == 1 else 140
-        max_deg = 4 if anc_level == 1 else 4
+        max_deg = 5
         for _score, strength, au, av in anc_cands:
             if anc_deg[au] >= max_deg or anc_deg[av] >= max_deg:
                 continue
@@ -598,7 +676,7 @@ def _compute_concept_edges(
                 "shared": 0,
                 "strength": round(strength, 4),
                 "terms": top_w,
-                "query": "",
+                "query": _build_concept_edge_query(node_meta[au], node_meta[av], top_w, deck_prefix=deck_prefix),
             })
             anc_deg[au] += 1
             anc_deg[av] += 1
@@ -610,7 +688,7 @@ def _compute_concept_edges(
 
 
 def _classify_node_state(mat: int, yng: int, nw: int, susp: int, tot: int) -> str:
-    """Classify dominant Anki card state for node color encoding."""
+    """Classify dominant Anki card state for filtering & state metadata."""
     if tot <= 0:
         return "new"
     if mat / tot >= 0.70:
@@ -640,12 +718,11 @@ def _layout_3d_organic(
     edges_by_level: dict[int, list[dict[str, Any]]],
     node_sizes: dict[str, int],
 ) -> None:
-    """Assign organic 3D (x, y, z) coordinates across L1/L2/L3 topics."""
+    """Assign deterministic 3D (x, y, z) coordinates across L1/L2/L3 topics."""
     l1_ids = sorted(nid for nid, n in nodes_by_id.items() if n["level"] == 1)
     if not l1_ids:
         return
 
-    # 1. Estimate cluster radii for L2 subtopics and L1 organ-system lobes
     sub_r: dict[str, float] = {}
     for nid, n in nodes_by_id.items():
         if n["level"] == 2:
@@ -661,7 +738,6 @@ def _layout_3d_organic(
             vol = sum((sub_r.get(cid, 32.0) + 14.0) ** 2 for cid in l2_children)
             lobe_r[l1_id] = max(120.0, 1.25 * math.sqrt(vol) + 26.0)
 
-    # 2. Place L1 lobes in 3D via bridge-ordered Fibonacci sphere + force relaxation
     l1_adj: dict[str, dict[str, float]] = collections.defaultdict(dict)
     l1_tot_w: collections.Counter[str] = collections.Counter()
     for e in edges_by_level[1]:
@@ -755,7 +831,6 @@ def _layout_3d_organic(
         nodes_by_id[nid]["y"] = round(y, 1)
         nodes_by_id[nid]["z"] = round(z, 1)
 
-    # 3. Place L2 subtopics in 3D shells around their L1 center, pulled toward bridged external systems
     l2_ext_pull: dict[str, list[tuple[str, float]]] = collections.defaultdict(list)
     for e in edges_by_level[2]:
         u, v = e["source"], e["target"]
@@ -841,8 +916,6 @@ def _layout_3d_organic(
             nodes_by_id[cid]["y"] = round(y, 1)
             nodes_by_id[cid]["z"] = round(z, 1)
 
-    # 4. Place L3 leaf topics organically in 3D via tree springs + cross-bridge springs + repulsion
-    l3_ids = sorted(nid for nid, n in nodes_by_id.items() if n["level"] == 3)
     l3_links: dict[str, list[tuple[str, float]]] = collections.defaultdict(list)
     for e in edges_by_level[3]:
         u, v, s = e["source"], e["target"], e["strength"]
@@ -863,20 +936,17 @@ def _layout_3d_organic(
             continue
         pos_l3: dict[str, list[float]] = {}
         for idx, cid in enumerate(children):
-            # Organic 3D spherical scatter (not a stiff flat 2D spiral)
             rad = 22.0 + 11.5 * math.sqrt(idx + 0.7)
             dx, dy, dz = _fib_sphere_point(idx, max(3, k), rad)
-            # Subtle deterministic asymmetry from id hash so clusters look organically biological
             h = sum(ord(ch) * (i + 1) for i, ch in enumerate(cid))
-            jScale = 0.8 + ((h % 45) / 100.0)
-            pos_l3[cid] = [sx + dx * jScale, sy + dy * jScale, sz + dz * jScale]
+            j_scale = 0.8 + ((h % 45) / 100.0)
+            pos_l3[cid] = [sx + dx * j_scale, sy + dy * j_scale, sz + dz * j_scale]
 
         for _ in range(30):
             forces = {cid: [0.0, 0.0, 0.0] for cid in children}
             for i in range(k):
                 u = children[i]
                 ux, uy, uz = pos_l3[u]
-                # Keep off parent L2 center while staying tethered
                 pdx = ux - sx
                 pdy = uy - sy
                 pdz = uz - sz
@@ -917,7 +987,6 @@ def _layout_3d_organic(
         for cid, pos in pos_l3.items():
             l3_pos[cid] = pos
 
-    # Apply 6 global bridge-spring iterations across L3 so cross-system bridges visibly reach toward each other
     for _ in range(6):
         l3_forces: dict[str, list[float]] = {cid: [0.0, 0.0, 0.0] for cid in l3_pos}
         for e in edges_by_level[3]:
@@ -937,7 +1006,6 @@ def _layout_3d_organic(
             l3_forces[v][1] -= fy
             l3_forces[v][2] -= fz
         for cid, pos in l3_pos.items():
-            # Tether back toward parent L2 so organic stretch never detaches cluster
             p_id = nodes_by_id[cid].get("parent_id")
             if p_id and p_id in l2_pos:
                 sx, sy, sz = l2_pos[p_id]
@@ -950,7 +1018,6 @@ def _layout_3d_organic(
         nodes_by_id[cid]["y"] = round(y, 1)
         nodes_by_id[cid]["z"] = round(z, 1)
 
-    # 5. Compute actual visual 3D lobe radius per L1 node
     for l1_id in l1_ids:
         lx, ly, lz = nodes_by_id[l1_id]["x"], nodes_by_id[l1_id]["y"], nodes_by_id[l1_id]["z"]
         max_d = 85.0
@@ -971,7 +1038,7 @@ def _attach_frontier_metrics(
     nodes_by_id: dict[str, dict[str, Any]],
     edges_by_level: dict[int, list[dict[str, Any]]],
 ) -> None:
-    """Populate `mastered_neighbors` and `is_frontier` (Connected Gaps) per node."""
+    """Populate ``mastered_neighbors`` and ``is_frontier`` (Connected Gaps) per node."""
     adj: dict[str, list[tuple[str, dict[str, Any]]]] = collections.defaultdict(list)
     for edges in edges_by_level.values():
         for e in edges:
@@ -1023,12 +1090,13 @@ def _compute_overlays(
     nodes_list: list[dict[str, Any]],
     taxonomy_mode: str = "step_subjects",
     tag_strip_root: str = "",
+    mapped_nids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build subdeck and resource tag overlays (e.g. UWorld Wrong, Pathoma, or custom user tags)."""
+    """Build subdeck/resource overlays AND attach exact union bitmask buckets (``ov_buckets``) to nodes."""
     min_notes = 5 if len(note_stats) >= 100 else 1
-    overlays: list[dict[str, Any]] = []
+    candidates: list[tuple[dict[str, Any], set[int]]] = []
+    view_nids = mapped_nids if mapped_nids is not None else set(note_stats.keys())
 
-    # Invert nid -> list of node indices for O(notes) overlay counting
     nid_to_node_idxs: dict[int, list[int]] = collections.defaultdict(list)
     node_id_to_idx = {n["id"]: i for i, n in enumerate(nodes_list)}
     for lvl in (1, 2, 3):
@@ -1051,10 +1119,10 @@ def _compute_overlays(
             pairs.append(cnt)
         return pairs
 
-    # 1. Subdeck overlays inside the filtered deck (skipping root deck itself)
+    # 1. Subdeck overlays inside the filtered deck
     did_to_subdecks: dict[int, str] = {}
     for did, dname in norm_decks.items():
-        if not dname or "Filtered Deck" in dname:
+        if not dname or "Filtered Deck" in dname or dname.startswith("Atlas Study") or dname.startswith("Atlas Practice"):
             continue
         if chosen_deck == "ALL":
             if "::" in dname:
@@ -1078,15 +1146,19 @@ def _compute_overlays(
         pairs = _tally_overlay(nids)
         if not pairs:
             continue
-        tot_cards = sum(note_stats[x][0] for x in nids)
-        overlays.append({
-            "id": f"subdeck:{sd}",
-            "label": clean_label(short),
-            "group": "subdeck",
-            "query_term": escape_anki_deck(sd),
-            "total_cards": tot_cards,
-            "pairs": pairs,
-        })
+        mapped_ov_nids = nids & view_nids
+        tot_cards = sum(note_stats[x][0] for x in mapped_ov_nids)
+        candidates.append((
+            {
+                "id": f"subdeck:{sd}",
+                "label": clean_label(short),
+                "group": "subdeck",
+                "query_term": escape_anki_deck(sd),
+                "total_cards": tot_cards,
+                "pairs": pairs,
+            },
+            mapped_ov_nids,
+        ))
 
     # 2. Resource tag overlays (#Pathoma, #SketchyPharm, #B&B, #UWorld, #NBME, etc.)
     res_nids: dict[str, set[int]] = collections.defaultdict(set)
@@ -1106,17 +1178,21 @@ def _compute_overlays(
         if not pairs:
             continue
         res_matched = True
-        tot_cards = sum(note_stats[x][0] for x in nids)
-        overlays.append({
-            "id": f"res:{pref}",
-            "label": lbl,
-            "group": "resource",
-            "query_term": escape_anki_tag(pref),
-            "total_cards": tot_cards,
-            "pairs": pairs,
-        })
+        mapped_ov_nids = nids & view_nids
+        tot_cards = sum(note_stats[x][0] for x in mapped_ov_nids)
+        candidates.append((
+            {
+                "id": f"res:{pref}",
+                "label": lbl,
+                "group": "resource",
+                "query_term": escape_anki_tag(pref),
+                "total_cards": tot_cards,
+                "pairs": pairs,
+            },
+            mapped_ov_nids,
+        ))
 
-    # 3. For non-AnKing decks without built-in resource tags, auto-detect user cross-cutting tags
+    # 3. Auto-detect user cross-cutting tags for non-AnKing decks
     if not res_matched and taxonomy_mode != "step_subjects":
         total_notes = len(note_stats)
         max_notes = max(min_notes, int(total_notes * 0.85))
@@ -1126,7 +1202,6 @@ def _compute_overlays(
             for nid in note_stats
             for t in note_tags.get(nid, ())
         )
-        # Skip flat-only auto-overlays if L1 nodes are already flat tags themselves
         if taxonomy_mode == "decks" or has_hier:
             custom_nids: dict[str, set[int]] = collections.defaultdict(set)
             for nid in note_stats:
@@ -1158,23 +1233,119 @@ def _compute_overlays(
                 pairs = _tally_overlay(nids)
                 if not pairs:
                     continue
-                tot_cards = sum(note_stats[x][0] for x in nids)
-                overlays.append({
-                    "id": f"tag:{tag}",
-                    "label": f"#{clean_label(tag)}",
-                    "group": "resource",
-                    "query_term": escape_anki_tag(tag),
-                    "total_cards": tot_cards,
-                    "pairs": pairs,
-                })
+                mapped_ov_nids = nids & view_nids
+                tot_cards = sum(note_stats[x][0] for x in mapped_ov_nids)
+                candidates.append((
+                    {
+                        "id": f"tag:{tag}",
+                        "label": f"#{clean_label(tag)}",
+                        "group": "resource",
+                        "query_term": escape_anki_tag(tag),
+                        "total_cards": tot_cards,
+                        "pairs": pairs,
+                    },
+                    mapped_ov_nids,
+                ))
 
-    def _sort_key(ov: dict[str, Any]) -> tuple[int, int, int]:
+    def _sort_key(item: tuple[dict[str, Any], set[int]]) -> tuple[int, int, int]:
+        ov = item[0]
         grp = 0 if ov["group"] == "subdeck" else 1
         priority = 0 if ("wrong" in ov["label"].lower() or "uworld" in ov["label"].lower()) else 1
         return (grp, priority, -ov["total_cards"])
 
-    overlays.sort(key=_sort_key)
+    candidates.sort(key=_sort_key)
+    selected = candidates[:_MAX_OVERLAYS]
+
+    # Build exact per-note overlay bitmasks + instant per-node suspended Resource Gaps breakdown
+    nid_mask: dict[int, int] = collections.defaultdict(int)
+    overlays: list[dict[str, Any]] = []
+    ov_susp_nids: list[tuple[dict[str, Any], set[int]]] = []
+    for ov_idx, (ov_obj, nids) in enumerate(selected):
+        ov_obj["bit"] = ov_idx
+        overlays.append(ov_obj)
+        bit_val = 1 << ov_idx
+        susp_subset = set()
+        for nid in nids:
+            nid_mask[nid] |= bit_val
+            if note_stats[nid][4] > 0:
+                susp_subset.add(nid)
+        if susp_subset:
+            ov_susp_nids.append((ov_obj, susp_subset))
+
+    for node in nodes_list:
+        node["ov_buckets"] = []
+        node["resource_gaps"] = []
+
+    if nid_mask:
+        for lvl in (1, 2, 3):
+            for node_id, nids in node_nids[lvl].items():
+                idx = node_id_to_idx.get(node_id)
+                if idx is None:
+                    continue
+                mask_counts: collections.Counter[int] = collections.Counter()
+                for nid in nids:
+                    m = nid_mask.get(nid, 0)
+                    if m:
+                        mask_counts[m] += note_stats[nid][0]
+                if mask_counts:
+                    buckets: list[int] = []
+                    for m, cnt in mask_counts.items():
+                        buckets.append(m)
+                        buckets.append(cnt)
+                    nodes_list[idx]["ov_buckets"] = buckets
+
+                node_obj = nodes_list[idx]
+                if node_obj["suspended"] > 0 and ov_susp_nids:
+                    base_susp_q = node_obj["queries"]["suspended"]
+                    gaps_for_node: list[tuple[int, dict[str, Any]]] = []
+                    for ov_obj, susp_set in ov_susp_nids:
+                        inter = nids & susp_set
+                        if not inter:
+                            continue
+                        scnt = sum(note_stats[x][4] for x in inter)
+                        if scnt > 0:
+                            gaps_for_node.append((
+                                scnt,
+                                {
+                                    "label": ov_obj["label"],
+                                    "kind": ov_obj["group"],
+                                    "count": scnt,
+                                    "query": f"{base_susp_q} {ov_obj['query_term']}",
+                                },
+                            ))
+                    if gaps_for_node:
+                        gaps_for_node.sort(key=lambda kv: (-kv[0], kv[1]["label"]))
+                        node_obj["resource_gaps"] = [item for _c, item in gaps_for_node[:5]]
+
     return overlays
+
+
+def _build_unmapped_query(
+    chosen_deck: str,
+    chosen_exam: str,
+    taxonomy_mode: str,
+    seen_step_roots: set[str],
+) -> str:
+    """Build an Anki Browser query for cards in the filtered deck that aren't placed on the map."""
+    parts: list[str] = []
+    if chosen_deck and chosen_deck != "ALL":
+        parts.append(escape_anki_deck(chosen_deck))
+    if taxonomy_mode == "step_subjects":
+        exclude_tags: list[str] = []
+        if chosen_exam in ("all", "step1"):
+            for r in sorted(seen_step_roots):
+                if "Step1" in r:
+                    exclude_tags.append(f"-{escape_anki_tag(r + '::#FirstAid')}")
+            if not any("Step1" in r for r in seen_step_roots):
+                exclude_tags.append(f"-{escape_anki_tag('#AK_Step1_v12::#FirstAid')}")
+        if chosen_exam in ("all", "step2"):
+            for r in sorted(seen_step_roots):
+                if "Step2" in r or "Step3" in r:
+                    exclude_tags.append(f"-{escape_anki_tag(r + '::#Subjects')}")
+            if not any("Step2" in r for r in seen_step_roots):
+                exclude_tags.append(f"-{escape_anki_tag('#AK_Step2_v12::#Subjects')}")
+        parts.extend(exclude_tags)
+    return " ".join(parts).strip()
 
 
 def build_graph(
@@ -1186,8 +1357,9 @@ def build_graph(
     lens_id: str | None = None,
     revlog_recent: dict[int, int] | None = None,
     now_ms: int | None = None,
+    due_cids: set[int] | None = None,
 ) -> dict[str, Any]:
-    """Build the unified 3D Anki Atlas graph payload with deck, exam, overlay, and revlog data."""
+    """Build the unified Anki Atlas graph payload with deck, exam, overlay, and revlog data."""
     norm_decks = {did: name.replace("\x1f", "::").strip() for did, name in decks_map.items()}
     deck_options, default_deck = detect_deck_options(cards_rows, norm_decks)
     valid_deck_ids = {o["id"] for o in deck_options}
@@ -1219,24 +1391,28 @@ def build_graph(
         filtered_cards,
         revlog_recent=revlog_recent,
         now_ms=now_ms,
+        due_cids=due_cids,
     )
 
     # Check which Step tag taxonomies exist in the filtered deck
     has_step1 = False
     has_step2 = False
     has_yield = False
+    seen_step_roots: set[str] = set()
     for nid in note_stats:
         for t in note_tags.get(nid, ()):
             if not has_yield:
                 low = t.lower()
                 if "1-highyield" in low or "2-relativelyhighyield" in low:
                     has_yield = True
-            if not has_step1 and t.startswith("#AK_Step1_v12::#FirstAid::"):
-                has_step1 = True
-            elif not has_step2 and t.startswith("#AK_Step2_v12::#Subjects::"):
-                has_step2 = True
-        if has_step1 and has_step2 and has_yield:
-            break
+            if "::" in t:
+                p0, p1 = t.split("::", 2)[:2]
+                if p0 in ("#AK_Step1_v12", "#AK_Step1_v11") and p1 == "#FirstAid":
+                    has_step1 = True
+                    seen_step_roots.add(p0)
+                elif p0 in ("#AK_Step2_v12", "#AK_Step2_v11", "#AK_Step3_v12") and p1 == "#Subjects":
+                    has_step2 = True
+                    seen_step_roots.add(p0)
 
     tag_strip_root = ""
     if (has_step1 or has_step2) and lens_id != "decks":
@@ -1274,6 +1450,7 @@ def build_graph(
     for nid, _tags_str, _flds_str in notes_rows:
         if nid not in note_stats:
             continue
+        path_qk = query_kind
         if taxonomy_mode == "step_subjects":
             paths = extract_step_paths(note_tags.get(nid, []), exam_scope=chosen_exam)
         elif taxonomy_mode == "generic_tags":
@@ -1282,10 +1459,12 @@ def build_graph(
                 dname = norm_decks.get(note_did.get(nid, 0), "")
                 dpath = extract_deck_path(dname, base_prefix=chosen_deck)
                 paths = [dpath] if dpath else []
+                path_qk = "deck"
         else:
             dname = norm_decks.get(note_did.get(nid, 0), "")
             dpath = extract_deck_path(dname, base_prefix=chosen_deck)
             paths = [dpath] if dpath else []
+            path_qk = "deck"
 
         for path in paths:
             parent_id: str | None = None
@@ -1304,9 +1483,9 @@ def build_graph(
                         "path": list(clean_trail),
                         "raw": raw,
                         "raw_list": [raw] if raw else [],
-                        "query_kind": query_kind,
+                        "query_kind": path_qk,
                     }
-                elif raw and raw not in node_meta[node_id]["raw_list"]:
+                elif raw and raw not in node_meta[node_id]["raw_list"] and node_meta[node_id]["query_kind"] == path_qk:
                     node_meta[node_id]["raw_list"].append(raw)
                 if parent_id is not None:
                     children_sets[parent_id].add(node_id)
@@ -1322,7 +1501,7 @@ def build_graph(
         for node_id, nids in node_nids[lvl].items():
             if not nids:
                 continue
-            tot = mat = yng = nw = susp = hy_tot = hy_susp = lapses_sum = act = leech = weak_c = r7 = r30 = 0
+            tot = mat = yng = nw = susp = hy_tot = hy_susp = lapses_sum = act = leech = weak_c = r7 = r30 = due_c = 0
             for nid in nids:
                 st = note_stats[nid]
                 tot += st[0]
@@ -1338,6 +1517,7 @@ def build_graph(
                 weak_c += st[10]
                 r7 += st[11]
                 r30 += st[12]
+                due_c += st[13]
             if tot == 0:
                 continue
             if lvl == 1:
@@ -1345,11 +1525,14 @@ def build_graph(
             meta = node_meta[node_id]
             learned_pct = round(act / tot, 4)
             mature_pct = round(mat / tot, 4)
+            mastery_score = round((mat + 0.45 * yng) / tot, 4)
             suspended_pct = round(susp / tot, 4)
             hy_suspended_pct = round(hy_susp / hy_tot, 4) if hy_tot > 0 else 0.0
             lapses_avg = round(lapses_sum / act, 3) if act > 0 else 0.0
             weak_score = round((lapses_sum + 2.0 * leech) / act, 4) if act >= 5 else 0.0
             raw_arg = meta["raw_list"] if len(meta["raw_list"]) > 1 else meta["raw"]
+            node_qk = meta["query_kind"]
+            node_deck_prefix = browser_deck if node_qk == "tag" else ""
 
             nodes_by_id[node_id] = {
                 "id": node_id,
@@ -1358,7 +1541,7 @@ def build_graph(
                 "label": meta["label"],
                 "path": meta["path"],
                 "raw": meta["raw"],
-                "query_kind": query_kind,
+                "query_kind": node_qk,
                 "children": sorted(children_sets.get(node_id, ())),
                 "state": _classify_node_state(mat, yng, nw, susp, tot),
                 "total": tot,
@@ -1372,10 +1555,12 @@ def build_graph(
                 "lapses_avg": lapses_avg,
                 "leech_count": leech,
                 "weak_cards": weak_c,
+                "due_cards": due_c,
                 "rev_7d": r7,
                 "rev_30d": r30,
                 "learned_pct": learned_pct,
                 "mature_pct": mature_pct,
+                "mastery_score": mastery_score,
                 "suspended_pct": suspended_pct,
                 "hy_suspended_pct": hy_suspended_pct,
                 "weak_score": weak_score,
@@ -1386,10 +1571,11 @@ def build_graph(
                 "y": 0.0,
                 "z": 0.0,
                 "queries": {
-                    "all": build_browser_query(raw_arg, query_kind, "all", deck_prefix=browser_deck),
-                    "suspended": build_browser_query(raw_arg, query_kind, "suspended", deck_prefix=browser_deck),
-                    "hy_suspended": build_browser_query(raw_arg, query_kind, "hy_suspended", deck_prefix=browser_deck),
-                    "weak": build_browser_query(raw_arg, query_kind, "weak", deck_prefix=browser_deck),
+                    "all": build_browser_query(raw_arg, node_qk, "all", deck_prefix=node_deck_prefix),
+                    "suspended": build_browser_query(raw_arg, node_qk, "suspended", deck_prefix=node_deck_prefix),
+                    "hy_suspended": build_browser_query(raw_arg, node_qk, "hy_suspended", deck_prefix=node_deck_prefix),
+                    "weak": build_browser_query(raw_arg, node_qk, "weak", deck_prefix=node_deck_prefix),
+                    "due": build_browser_query(raw_arg, node_qk, "due", deck_prefix=node_deck_prefix),
                 },
             }
             node_sizes[node_id] = tot
@@ -1414,7 +1600,7 @@ def build_graph(
         for lvl, elist in shared_edges_by_level.items()
     }
 
-    # Layer 3: Offline TF-IDF concept links (run at finest populated level)
+    # Layer 3: Semantic concept links (surfaced only in Inspector Related Topics, never canvas clutter)
     target_lvl = 3 if len(node_nids[3]) >= 2 else (2 if len(node_nids[2]) >= 2 else 1)
     target_nodes = sorted(nid for nid in node_nids[target_lvl] if nid in nodes_by_id)
     concept_by_level = _compute_concept_edges(
@@ -1424,6 +1610,7 @@ def build_graph(
         node_meta=node_meta,
         existing_shared_pairs_by_level=existing_shared_pairs,
         target_level=target_lvl,
+        deck_prefix=browser_deck,
     )
 
     edges_by_level = {
@@ -1432,10 +1619,7 @@ def build_graph(
         3: edges_l3 + concept_by_level.get(3, []),
     }
 
-    # Connected Gaps (Frontier) metadata
     _attach_frontier_metrics(nodes_by_id, edges_by_level)
-
-    # Organic 3D force-directed layout across L1/L2/L3
     _layout_3d_organic(nodes_by_id, edges_by_level, node_sizes)
 
     l1_ids = [nid for nid, n in nodes_by_id.items() if n["level"] == 1]
@@ -1457,8 +1641,8 @@ def build_graph(
                 "query": "",
             })
 
-    # Overall collection summary for this filtered view
-    s_tot = s_mat = s_yng = s_nw = s_susp = s_act = s_hy_susp = s_hy_tot = s_weak = s_r7 = s_r30 = 0
+    # Overall collection summary for this filtered view + transparent unmapped count
+    s_tot = s_mat = s_yng = s_nw = s_susp = s_act = s_hy_susp = s_hy_tot = s_weak = s_r7 = s_r30 = s_due = 0
     for nid in all_nids_in_view:
         st = note_stats[nid]
         s_tot += st[0]
@@ -1472,10 +1656,18 @@ def build_graph(
         s_weak += st[10]
         s_r7 += st[11]
         s_r30 += st[12]
+        s_due += st[13]
+
+    unmapped_nids = set(note_stats.keys()) - all_nids_in_view
+    unmapped_cards = sum(note_stats[nid][0] for nid in unmapped_nids)
+    unmapped_query = (
+        _build_unmapped_query(chosen_deck, chosen_exam, taxonomy_mode, seen_step_roots)
+        if unmapped_cards > 0
+        else ""
+    )
 
     nodes_list = list(nodes_by_id.values())
 
-    # Overlays (subdecks like UWorld Wrong + resource tags like Pathoma/SketchyPharm)
     overlays = _compute_overlays(
         chosen_deck=chosen_deck,
         norm_decks=norm_decks,
@@ -1486,9 +1678,10 @@ def build_graph(
         nodes_list=nodes_list,
         taxonomy_mode=taxonomy_mode,
         tag_strip_root=tag_strip_root,
+        mapped_nids=all_nids_in_view,
     )
 
-    # Ranked "Next Gaps" queue at finest populated topic level
+    # Ranked "Study Next" queue at finest populated topic level
     l3_count = sum(1 for n in nodes_by_id.values() if n["level"] == 3)
     gap_lvl = 3 if l3_count > 0 else (2 if len(l2_ids) > 0 else 1)
     gap_candidates = [n for n in nodes_by_id.values() if n["level"] == gap_lvl and n["suspended"] > 0]
@@ -1517,6 +1710,9 @@ def build_graph(
         "next_gaps": next_gaps,
         "summary": {
             "total_cards": s_tot,
+            "total_deck_cards": s_tot + unmapped_cards,
+            "unmapped_cards": unmapped_cards,
+            "unmapped_query": unmapped_query,
             "mature": s_mat,
             "young": s_yng,
             "new": s_nw,
@@ -1525,6 +1721,7 @@ def build_graph(
             "hy_total": s_hy_tot,
             "hy_suspended": s_hy_susp,
             "weak_cards": s_weak,
+            "due_cards": s_due,
             "rev_7d": s_r7,
             "rev_30d": s_r30,
             "has_revlog": s_r30 > 0,
@@ -1534,13 +1731,13 @@ def build_graph(
             "l3_count": l3_count,
             "shared_edges": len(edges_l1) + len(edges_l2) + len(edges_l3),
             "concept_edges": len(concept_by_level[1]) + len(concept_by_level[2]) + len(concept_by_level[3]),
-            "has_yield": has_yield,
+            "has_yield": has_yield or s_hy_tot > 0,
             "has_step1": has_step1,
             "has_step2": has_step2,
             "use_step_subjects": use_step_subjects,
             "taxonomy_mode": taxonomy_mode,
             "tag_strip_root": tag_strip_root,
         },
-        "nodes": list(nodes_by_id.values()),
+        "nodes": nodes_list,
         "edges": all_edges,
     }

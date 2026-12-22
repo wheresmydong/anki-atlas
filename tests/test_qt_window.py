@@ -153,13 +153,15 @@ class TestQtWindow(unittest.TestCase):
 
         check_js = f"""(() => {{
             window.__atlasNoIdleDrift = true;
-            window.atlasInitPrefs({{night_mode: true, view_mode: "grid", colorblind_mode: false, show_concept_links: true, high_yield_only: false}});
+            window.atlasInitPrefs({{night_mode: true, view_mode: "grid", palette: "default"}});
             window.atlasReceiveGraph({json.dumps(payload)});
             const hudGrid = document.getElementById("hud-stats").textContent;
             const l1Bg = getComputedStyle(document.body).backgroundColor;
             const dockCount = document.querySelectorAll("#dock-list [data-jump]").length;
             const gridCards = document.querySelectorAll("#grid-view .grid-subj-card").length;
             const viewModeGridActive = Boolean(document.querySelector('[data-view="grid"].active'));
+            const noConceptsBtn = !document.getElementById("btn-concepts");
+            const noCbToolbarBtn = !document.getElementById("btn-colorblind");
 
             // Grid drilldown -> crumb back -> switch 2D -> 3D
             const firstGridDrill = document.querySelector("#grid-view [data-grid-drill]");
@@ -175,17 +177,24 @@ class TestQtWindow(unittest.TestCase):
             const viewModeText = document.querySelector('#view-pills .seg-btn.active').textContent;
             const hud = document.getElementById("hud-stats").textContent;
 
-            // Colorblind toggle switches --c-mature AND bottom legend .lg-dot computed color
+            // View menu -> 4-way Palette switcher (Anki -> Minimal -> Pastel -> Colorblind -> Anki)
             const matureDefault = getComputedStyle(document.body).getPropertyValue("--c-mature").trim();
-            const legendDot = document.querySelector('.state-chip[data-state="mature"] .lg-dot');
-            const legendMatureDefault = legendDot ? getComputedStyle(legendDot).backgroundColor : "";
-            document.getElementById("btn-colorblind").click();
-            const cbActive = document.documentElement.classList.contains("atlas-cb") && document.body.classList.contains("atlas-cb");
+            const legendSwatch = document.querySelector('.state-chip[data-state="mature"] .lg-swatch');
+            const legendMatureDefault = legendSwatch ? getComputedStyle(legendSwatch).backgroundColor : "";
+            document.getElementById("btn-menu-trigger").click();
+            document.querySelector('.pal-opt[data-palette="minimal"]').click();
+            const minimalActive = document.documentElement.classList.contains("atlas-pal-minimal");
+            document.querySelector('.pal-opt[data-palette="pastel"]').click();
+            const pastelActive = document.documentElement.classList.contains("atlas-pal-pastel");
+            const maturePastel = getComputedStyle(document.body).getPropertyValue("--c-mature").trim();
+            document.querySelector('.pal-opt[data-palette="colorblind"]').click();
+            const cbActive = document.documentElement.classList.contains("atlas-pal-colorblind") && document.body.classList.contains("atlas-cb");
             const matureCb = getComputedStyle(document.body).getPropertyValue("--c-mature").trim();
-            const legendMatureCb = legendDot ? getComputedStyle(legendDot).backgroundColor : "";
-            document.getElementById("btn-colorblind").click();
+            const legendMatureCb = legendSwatch ? getComputedStyle(legendSwatch).backgroundColor : "";
+            document.querySelector('.pal-opt[data-palette="anki"]').click();
+            document.body.click(); // closes view menu on outside click
 
-            // Spotlight dropdown modes: gaps, weak, recent_7d, recent_30d, all (no hy_gaps)
+            // Filter dropdown modes: gaps, weak, recent_7d, recent_30d, all
             const sp = document.getElementById("spotlight-select");
             const hasHyOption = Boolean(sp.querySelector('[value="hy_gaps"]'));
             sp.value = "gaps";
@@ -208,7 +217,7 @@ class TestQtWindow(unittest.TestCase):
             sp.value = "all";
             sp.dispatchEvent(new Event("change"));
 
-            // Multi-select Highlight Tags popover + Priority Queue tab
+            // Multi-select Tags popover + Priority Queue tab
             const ovBtn = document.getElementById("btn-overlay-menu");
             const ovPanel = document.getElementById("overlay-panel");
             ovBtn.click();
@@ -240,14 +249,14 @@ class TestQtWindow(unittest.TestCase):
             const queueBrowserBtn = document.querySelector("#dock-list [data-browser]");
             if (queueBrowserBtn) queueBrowserBtn.click();
 
-            // Clear overlay, switch back to Subjects, test Isolate button & Dock toggle
+            // Clear overlay, switch back to Subjects, test Focus button & Dock toggle
             const ovClearBtn = document.getElementById("btn-overlay-clear");
             if (ovClearBtn) ovClearBtn.click();
-            document.body.click(); // closes overlay popover on outside click
+            document.body.click();
             const ovClosedOutside = ovPanel.classList.contains("hidden");
             document.getElementById("tab-subjects").click();
             const isoBtn = document.querySelector("#dock-list [data-isolate]");
-            if (!isoBtn) return {{ err: "subject isolate button missing" }};
+            if (!isoBtn) return {{ err: "subject focus button missing" }};
             isoBtn.click();
             const isoFocusText = document.getElementById("focus-label").textContent;
             document.getElementById("btn-exit-focus").click();
@@ -257,10 +266,10 @@ class TestQtWindow(unittest.TestCase):
             document.getElementById("btn-dock-open").click();
             const dockReopened = !document.getElementById("subject-dock").classList.contains("hidden");
 
-            // Topbar buttons: concepts, fit, refresh, exam pill, deck select
-            document.getElementById("btn-concepts").click();
-            document.getElementById("btn-concepts").click();
+            // Menu actions: Reset Camera, Refresh, exam pill, deck select
+            document.getElementById("btn-menu-trigger").click();
             document.getElementById("btn-fit").click();
+            document.getElementById("btn-menu-trigger").click();
             document.getElementById("btn-refresh").click();
             const s1Btn = document.querySelector('#exam-pills [data-exam="step1"]');
             if (s1Btn) s1Btn.click();
@@ -275,12 +284,13 @@ class TestQtWindow(unittest.TestCase):
             const chipActive = suspChip.classList.contains("active");
             suspChip.click();
 
-            // Live full-deck search popup + deep inspector details injection
+            // Live search popup + stale-token race rejection + deep inspector details injection
             const sInput = document.getElementById("search-input");
             sInput.value = "Vitamin";
             sInput.dispatchEvent(new Event("input"));
+            // Token 1 matches current searchToken (first search input); token 999 stale must be ignored
             window.atlasReceiveSearchResults({{
-                token: 99,
+                token: 1,
                 query: "Vitamin",
                 total_notes: 2,
                 browser_query: "(Vitamin OR tag:*Vitamin*)",
@@ -288,11 +298,21 @@ class TestQtWindow(unittest.TestCase):
                 subtags: [{{ label: "Calcitriol Receptor", trail: "Biochem › Vitamin D", hits: 1, suspended: 0, node_id: {json.dumps(vitd_id)}, query: "tag:calcitriol" }}],
                 cards: [{{ cid: 10, text: "Calcitriol increases calcium absorption", state: "mature", node_id: {json.dumps(vitd_id)}, query: "cid:10" }}]
             }});
+            // Stale token 999 should NOT overwrite current valid results
+            window.atlasReceiveSearchResults({{
+                token: 999,
+                query: "Vitamin",
+                total_notes: 0,
+                browser_query: "",
+                topics: [],
+                subtags: [],
+                cards: []
+            }});
             const searchHasDeepTag = document.getElementById("search-results").textContent.includes("Calcitriol Receptor");
             const srHi = document.getElementById("sr-highlight");
             if (srHi) srHi.click();
 
-            // Clear search highlight cleanly
+            // Jump to Vitamin D
             sInput.value = "Vitamin D";
             sInput.dispatchEvent(new Event("input"));
             const firstHit = document.querySelector("#search-results [data-jump]");
@@ -308,13 +328,13 @@ class TestQtWindow(unittest.TestCase):
                 cards: [{{ cid: 10, text: "Calcitriol increases intestinal calcium", state: "mature", lapses: 0, query: "cid:10" }}]
             }});
             const insBodyText = document.getElementById("ins-body").textContent;
-            const insDetailsRendered = insBodyText.includes("1,25-OH Vitamin D") && insBodyText.includes("Where missing cards live");
+            const insDetailsRendered = insBodyText.includes("1,25-OH Vitamin D") && insBodyText.includes("Suspended Cards by Resource");
             const foldsCollapsedByDefault = Array.from(document.querySelectorAll("#ins-body details.ins-fold")).every((d) => !d.open);
 
             const insTitle = document.getElementById("ins-title").textContent;
             const insOpen = !document.getElementById("inspector").classList.contains("hidden");
 
-            document.getElementById("act-focus").click();
+            document.getElementById("act-focus-topic").click();
             const focusText = document.getElementById("focus-label").textContent;
             const focusVisible = !document.getElementById("focus-banner").classList.contains("hidden");
             document.getElementById("btn-hop-2").click();
@@ -338,29 +358,28 @@ class TestQtWindow(unittest.TestCase):
             const pwBrowserBtn = document.getElementById("pw-browser");
             if (pwBrowserBtn) pwBrowserBtn.click();
             document.getElementById("pw-clear").click();
-            document.getElementById("btn-exit-focus").click();
 
-            // Inspector actions on Vitamin D: cram, all
+            // Inspector actions on Vitamin D: adaptive practice button & all cards
             document.getElementById("act-cram").click();
             document.getElementById("act-all").click();
 
-            // Weak cards button on Parathyroid hormone
+            // Weak cards link on Parathyroid hormone
             window.atlasLocateNode({json.dumps(pth_id)});
             document.getElementById("act-weak").click();
 
-            // Calm 2-button Inspector on Osteomalacia (Open Gaps + Cram Deck + quick-link High-Yield & All cards)
+            // Calm 2-button Inspector on 100%-suspended Osteomalacia (shows helpful suspended notice)
             window.atlasLocateNode({json.dumps(osteo_id)});
             const locatedTitle = document.getElementById("ins-title").textContent;
             const leafBtnCount = document.querySelector("#ins-body .action-stack").querySelectorAll(".act-btn").length;
+            const suspNoticeShown = document.getElementById("ins-body").textContent.includes("currently suspended");
             const hyIsQuietLink = Boolean(document.querySelector("#ins-body .ins-quick-links #act-hy"));
             document.getElementById("act-hy").click();
             document.getElementById("act-susp").click();
 
-            // L1 Subject -> calm 2 buttons, Subtopics tab, single Subtopics list (no duplicate Top Specific Topics)
+            // L1 Subject -> calm 2 buttons, Subtopics tab, drilldown & clickable breadcrumb
             window.atlasLocateNode({json.dumps(l1_id)});
             const l1InsideActive = Boolean(document.getElementById("ins-tab-inside")?.classList.contains("active"));
             const l1SubtopicsLabel = document.getElementById("ins-tab-inside")?.textContent || "";
-            const l1NoDupHeading = !document.getElementById("ins-body").textContent.includes("Top Specific Topics to Study");
             const folderBtnCount = document.querySelectorAll("#ins-body .action-stack .act-btn").length;
             const firstDrill = document.querySelector("#ins-body [data-drill]");
             if (!firstDrill) return {{ err: "drill-down row missing on L1 subject" }};
@@ -371,8 +390,8 @@ class TestQtWindow(unittest.TestCase):
             crumbAncestor.click();
             const backToTitle = document.getElementById("ins-title").textContent;
 
-            // Isolate on L1 & Connections tab Local Graph
-            document.getElementById("act-isolate").click();
+            // Unified Focus Topic on L1 & Connections tab Trace button
+            document.getElementById("act-focus-topic").click();
             const l1IsoBanner = document.getElementById("focus-label").textContent;
             document.getElementById("btn-exit-focus").click();
             document.getElementById("ins-tab-conn").click();
@@ -382,7 +401,7 @@ class TestQtWindow(unittest.TestCase):
             const toastText = document.getElementById("atlas-toast").textContent;
             document.getElementById("ins-close").click();
 
-            window.atlasInitPrefs({{night_mode: false, view_mode: "3d", show_concept_links: true, high_yield_only: false}});
+            window.atlasInitPrefs({{night_mode: false, view_mode: "3d", palette: "default"}});
             const lightBg = getComputedStyle(document.body).backgroundColor;
 
             return {{
@@ -405,8 +424,13 @@ class TestQtWindow(unittest.TestCase):
                 viewModeGridActive,
                 viewModeAfter2d,
                 gridHiddenIn2d,
+                noConceptsBtn,
+                noCbToolbarBtn,
                 matureDefault,
                 legendMatureDefault,
+                minimalActive,
+                pastelActive,
+                maturePastel,
                 cbActive,
                 matureCb,
                 legendMatureCb,
@@ -415,9 +439,9 @@ class TestQtWindow(unittest.TestCase):
                 foldsCollapsedByDefault,
                 leafBtnCount,
                 folderBtnCount,
+                suspNoticeShown,
                 hyIsQuietLink,
                 l1SubtopicsLabel,
-                l1NoDupHeading,
                 queueRows,
                 isoFocusText,
                 l1InsideActive,
@@ -454,7 +478,12 @@ class TestQtWindow(unittest.TestCase):
         self.assertTrue(res["viewModeGridActive"])
         self.assertTrue(res["viewModeAfter2d"])
         self.assertTrue(res["gridHiddenIn2d"])
-        self.assertIn("Yellow = suspended", res["hudGrid"])
+        self.assertTrue(res["noConceptsBtn"])
+        self.assertTrue(res["noCbToolbarBtn"])
+        self.assertIn("Hatched = suspended", res["hudGrid"])
+        self.assertTrue(res["minimalActive"])
+        self.assertTrue(res["pastelActive"])
+        self.assertNotEqual(res["matureDefault"], res["maturePastel"])
         self.assertTrue(res["cbActive"])
         self.assertNotEqual(res["matureDefault"], res["matureCb"])
         self.assertNotEqual(res["legendMatureDefault"], res["legendMatureCb"])
@@ -464,20 +493,19 @@ class TestQtWindow(unittest.TestCase):
         self.assertTrue(res["foldsCollapsedByDefault"])
         self.assertEqual(res["leafBtnCount"], 2)
         self.assertEqual(res["folderBtnCount"], 2)
+        self.assertTrue(res["suspNoticeShown"])
         self.assertTrue(res["hyIsQuietLink"])
         self.assertIn("Subtopics (", res["l1SubtopicsLabel"])
-        self.assertTrue(res["l1NoDupHeading"])
         self.assertTrue(res["hasOverlayOpts"])
         self.assertIn("Tags (2)", res["ovMultiLabel"])
         self.assertTrue(res["ovTagOpened"])
         self.assertTrue(res["ovClosedOutside"])
         self.assertGreaterEqual(res["queueRows"], 1)
-        self.assertIn("Isolated:", res["isoFocusText"])
+        self.assertIn("Focused:", res["isoFocusText"])
         self.assertTrue(res["l1InsideActive"])
         self.assertNotEqual(res["drilledTitle"], res["backToTitle"])
-        self.assertIn("Isolated:", res["l1IsoBanner"])
+        self.assertIn("Focused:", res["l1IsoBanner"])
         self.assertTrue(res["connHasTrace"])
-        # Active dark dropdown background must be opaque dark blue, never transparent or blank white
         self.assertFalse(res["activeSelectBg"].startswith("rgba("), msg=res["activeSelectBg"])
         self.assertNotEqual(res["activeSelectBg"], "rgb(255, 255, 255)")
         self.assertTrue(res["dockClosed"])
@@ -488,14 +516,14 @@ class TestQtWindow(unittest.TestCase):
         self.assertIn("weak", res["hudWeak"])
         self.assertIn("7 days", res["hudRecent7"])
         self.assertIn("30 days", res["hudRecent30"])
-        self.assertIn("tags (", res["hudOverlay"])
+        self.assertIn("tags selected", res["hudOverlay"])
         self.assertTrue(res["chipActive"])
         self.assertTrue(res["insOpen"])
         self.assertIn("Vitamin D", res["insTitle"])
         self.assertTrue(res["focusVisible"])
-        self.assertIn("Local Graph: Vitamin D", res["focusText"])
+        self.assertIn("Focused: Vitamin D", res["focusText"])
         self.assertTrue(res["hop2Active"])
-        self.assertIn("links", res["hop2Text"])
+        self.assertIn("2 hops", res["hop2Text"])
         self.assertNotEqual(res["focusText"], res["hop2Text"])
         self.assertTrue(res["pathCardOpen"])
         self.assertIn("Osteomalacia", res["locatedTitle"])
@@ -505,7 +533,6 @@ class TestQtWindow(unittest.TestCase):
         self.assertTrue(any(c.startswith("atlas:cram:") for c in res["pycmds"]))
         self.assertTrue(any(c == "atlas:refresh" for c in res["pycmds"]))
         self.assertTrue(any(c.startswith("atlas:filter:") and '"exam_scope":"step1"' in c for c in res["pycmds"]))
-        # Keep view referenced cleanly until interpreter exit to avoid headless Chromium teardown SIGSEGV
         self._view = view
         app.processEvents()
 
