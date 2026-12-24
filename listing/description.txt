@@ -1,53 +1,77 @@
-**Turn your Anki tags and decks into an interactive Mastery Grid and calm 2D/3D knowledge map.** See how topics connect across subjects, spot unfinished areas and due cards at a glance, search down to your deepest tags and card text, and launch focused Browser searches or temporary Practice Decks without touching your scheduling. Completely offline and read-only.
+**See your whole deck as a map. Find the gaps. Study any topic right from it.**
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/0-constellation-hero.png" width="640" alt="3D Knowledge Constellation showing glowing subject clusters and cross-topic links">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-hero.png" width="640" alt="Anki Atlas: a 3D map of every subject in a deck, colored by progress">
 
-## What it does
+Big decks hide what you don't know. Anki Atlas turns the tags you already have into a live map of what you've mastered, what's due, and what you haven't touched yet. Then it lets you study any piece of it on the spot.
 
-- **Explore connections & trace pathways in 2D and 3D.** Hover or click any topic to reveal Shared-Card Bridges with clickable card-count pills, check offline **Related Topics** in the Inspector, isolate any cluster (`F`), or trace step-by-step pathways between two subjects and build a Practice Deck straight from that path.
+**No setup. No account. 100% offline.**
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/0b-pathway-connections.png" width="640" alt="Tracing a 3D shortest connection pathway between Heart Failure and Vitamin D with shared bridges">
+## See it in action
 
-- **See the big picture in Grid view.** Every subject or top-level tag shows a smooth breakdown of mature, young, new, and hatched-yellow suspended cards. Sort by size, biggest suspended gaps, lowest mastery, weakest cards, or **Due Today / Overdue**, and press `Esc` to step back up cleanly.
+Pick a topic, choose your cards, start:
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/1-mastery-grid-overview.png" width="640" alt="Mastery Grid overview in Anki colors showing learned vs. suspended topics across subjects">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-demo.gif" width="640" alt="Opening Cardiology, choosing Study, high yield only, 20 cards, and starting">
 
-- **Drill down without getting lost.** Click any block or node to inspect subtopics: one click for **Open Gaps** or **Open Due**, one click for an adaptive non-rescheduling **Practice Deck** (with 25/50/100/200 size options on large topics), instant clickable **Suspended Cards by Resource** pills, and expandable **Sample Cards**.
+## New in 1.2: study or practice any topic
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/2-drilldown-and-inspector.png" width="640" alt="Drilled-in Cardiology view and calm two-button Topic Inspector">
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-study.png" width="640" alt="The Study / Practice menu for a topic">
 
-- **Search deep tags, card text, and synonyms together.** Press `/` and type any keyword to search across topic folders, deep nested tags (Level 4+), card text, and clinical synonyms at the same time — navigate with `↑ / ↓ / Enter` to jump straight to a topic or open those exact cards in the Browser.
+- **Study** is real reviews. Your answers count and set each card's next due date.
+- **Practice** is extra practice. Your answers don't change any due dates, so it's great before an exam.
+- **Take what you need.** All, due, or new cards, only the high-yield ones, or type a number when you're short on time.
+- **Borrow suspended cards.** Tick one box to include them. In Study, the ones you answer stay active and the rest are suspended again. In Practice, all of them are suspended again.
+- **Pick up where you left off.** A line at the top shows how many cards are left, with **Continue** and **End**.
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/3-live-deep-search.png" width="640" alt="Live search matching deep Level 4 tags, topics, and cards simultaneously">
+## Spot your gaps
 
-- **Combine filters and multiple tags or subdecks.** Open **Tags** to check multiple tags or subdecks at once (exact union counts), pair them with **Due Today / Overdue**, **Weak / Lapsed**, or **Reviewed (7d / 30d)** filters, and clear everything in one click.
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-gaps.png" width="640" alt="Grid of subjects showing mature, young, new and suspended cards">
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/4-multi-tag-highlight.png" width="640" alt="Multi-select Highlight Tags checkbox menu highlighting matching topics">
+- Every subject shows its mature, young, new, and suspended cards at a glance.
+- Sort by biggest gaps, weakest cards, lowest mastery, or what's due today.
+- **Study Next** suggests where to go next.
+- Click down from subject to topic to the deepest tag, and open any set of cards in the Browser.
 
-## Works with any deck
+## See how topics connect
 
-- **Nested tags (`::`), flat tags, or subdecks.** Automatically maps your tag tree (languages, computer science, law, sciences, personal study decks) and detects cross-cutting tags as checkboxes under **Tags**.
-- **AnKing Step 1 & Step 2 built in.** Automatically organizes `#AK_Step1_v12` First Aid and `#AK_Step2_v12` Subjects across Step 1, Step 2, or unified All views, with optional resource checkboxes for Pathoma, Sketchy, Boards & Beyond, UWorld, AMBOSS, Bootcamp, Pixorize, OnlineMedEd, CMS, and Divine Intervention.
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-path.png" width="640" alt="A traced path from Heart Failure to Glomerular Disease">
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/6-non-anking-nested-tags.png" width="640" alt="Universal nested-tag support on a non-medical deck with auto-detected tag filters">
+- Fly through your deck in **2D or 3D** and see which topics share cards.
+- Trace a path between any two topics, then study the cards along it.
 
-## Themes & accessible colors
+## Search everything at once
 
-- **Light / Dark / Auto + 4 palettes (`···` menu).** Follow Anki's theme automatically or override Light/Dark mode directly, and switch anytime between **Anki** (blue New, smooth green Young→Mature, warm hatched yellow Suspended), **Minimal**, **Pastel**, and **Colorblind** (Okabe-Ito).
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-search.png" width="640" alt="Searching vitamin D across topics, deep tags and card text">
 
-<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/7-colorblind-mode.png" width="640" alt="Okabe-Ito colorblind mode updating tiles, dock dots, and bottom legend together">
+- Press `/` and type. Atlas looks through topics, deep tags, card text, and medical synonyms together.
+- Highlight AnKing resources on the map, such as Pathoma, Sketchy, Boards & Beyond, UWorld, AMBOSS, and Bootcamp.
 
-## Getting started
+## Works with your deck
+
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-anydeck.png" width="640" alt="Atlas on a computer science and Spanish deck">
+
+- **AnKing Step 1 and Step 2** are organized by subject automatically.
+- **Any other deck** works too: nested tags (`::`), flat tags, or subdecks. Languages, law, computer science, anything.
+
+## Make it yours
+
+<img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-themes.png" width="640" alt="Four palettes in light and dark, including colorblind-friendly">
+
+Light, dark, or matching Anki, with four palettes: **Anki**, **Minimal**, **Pastel**, and **Colorblind**.
+
+## Get started
 
 1. Install Anki Atlas and restart Anki.
-2. Click **Atlas** in the top toolbar (or press `Cmd+Shift+M` / `Ctrl+Shift+M`, or open **Tools → Anki Atlas**).
-3. Start in **Grid** to scan progress and sort by gaps or due cards, switch to **2D** or **3D** to explore Shared-Card Bridges, pick **Light / Dark / Palette** in **···**, filter under **Tags**, or press `/` to search everything.
+2. Click **Atlas** in the top toolbar (or press `Cmd+Shift+M` / `Ctrl+Shift+M`).
+3. Click any topic and press **Practice** or **Study**.
 
 ## Good to know
 
-- **100% offline.** Zero servers, accounts, CDNs, or external API calls.
-- **Strictly read-only on your cards.** Atlas never edits your notes, tags, or review history. **Practice Deck** builds a separate non-rescheduling filtered deck (`resched=False`) and brings Anki's main window forward to study it (and cards temporarily inside Filtered Decks stay mapped to their home deck).
-- **Three clean levels on the map, deep tags one click inside.** The overview stays fast and readable at Levels 1–3, while clicking any leaf topic reveals **Specific Tags Inside** (Level 4+) and search hits everything.
+- **Is it safe for my cards?** Looking around changes nothing, and Atlas never edits your notes or tags. Your cards change only when you start a Study or Practice deck, as described above.
+- **Where do the cards go?** Into one temporary deck. When you finish it, press **End**, or start another topic, they go back to their own decks.
+- **What about daily limits?** They don't apply to Atlas decks, so you get the whole topic. Due cards come first.
+- **Is anything sent online?** No. There are no servers, accounts, or trackers.
+
+*Pictures show a made-up deck.*
 
 **COMPLETELY VIBED CODED WITH CLAUDE AI, THE GOAT.**
 
@@ -55,9 +79,9 @@
 
 ---
 
-## Support & More Add-ons
+## Support & more add-ons
 
-If Anki Atlas helps your study sessions, consider supporting development:
+If Anki Atlas helps you study, a thumbs up helps other people find it. You can also support development:
 
 <a href="https://ko-fi.com/wheresmydong"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=3" height="36" alt="Support me on Ko-fi"></a>
 

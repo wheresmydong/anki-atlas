@@ -154,14 +154,16 @@ def build_browser_query(raw: str | list[str], query_kind: str, mode: str, deck_p
     if mode == "suspended":
         return f"{base} is:suspended"
     if mode == "hy_suspended":
-        if _is_anking_raw(raw):
-            # Matches both #Low/HighYield and ^HighYield across Step 1 & Step 2 AnKing tags
-            return f"{base} is:suspended (tag:*::1-HighYield* OR tag:*::2-RelativelyHighYield*)"
-        return f"{base} is:suspended (tag:*high\\_yield* OR tag:*high-yield* OR tag:*highyield*)"
+        # Same rule as is_high_yield_note: AnKing's two top levels, or a tag of your own called high yield
+        return (
+            f"{base} is:suspended (tag:*::1-HighYield* OR tag:*::2-RelativelyHighYield* "
+            'OR "tag:re:(^|::)[#^!]*high[-_]?yield($|::[^3-9])")'
+        )
     if mode == "weak":
-        return f"{base} -is:suspended -is:new (prop:lapses>=2 OR tag:leech)"
+        return f"{base} -is:suspended -is:new prop:ivl<21 (prop:lapses>=2 OR tag:leech)"
     if mode == "due":
-        return f"{base} is:due"
+        # As counted on the map: a card inside a filtered deck goes by its real due date
+        return f"{base} ((is:due -deck:filtered) OR (deck:filtered -is:new (is:learn OR prop:due<=0)))"
     return base
 
 
@@ -228,7 +230,7 @@ def _aggregate_notes(
     Returns:
       note_stats: nid -> [0:total, 1:mature, 2:young, 3:new, 4:suspended,
                           5:hy_total, 6:hy_suspended, 7:lapses_sum, 8:active,
-                          9:leeches, 10:weak_cards, 11:rev_7d, 12:rev_30d, 13:due_cards]
+                          9:leeches, 10:weak_cards, 11:rev_7d, 12:rev_30d, 13:due_cards, 14:relearning_long_ivl]
       note_tags:  nid -> list[str]
       note_did:   nid -> primary did (first card's deck id)
       note_dids:  nid -> set of all dids among filtered cards
@@ -246,7 +248,7 @@ def _aggregate_notes(
     for cid, nid, did, queue, ivl, lapses, _factor in cards_rows:
         st = note_stats.get(nid)
         if st is None:
-            st = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            st = [0] * 15
             note_stats[nid] = st
             note_did[nid] = did
         note_dids[nid].add(did)
@@ -264,15 +266,17 @@ def _aggregate_notes(
             st[7] += lapses
             if lapses >= 4:
                 st[9] += 1
-            if lapses >= 2:
+            if lapses >= 2 and ivl < 21:
                 st[10] += 1
         elif queue in (1, 3):
             st[2] += 1  # young
+            if ivl >= 21:
+                st[14] += 1  # being relearned, but its interval is still long
             st[8] += 1  # active
             st[7] += lapses
             if lapses >= 4:
                 st[9] += 1
-            if lapses >= 2:
+            if lapses >= 2 and ivl < 21:
                 st[10] += 1
         elif queue == 0:
             st[3] += 1  # new
@@ -284,8 +288,6 @@ def _aggregate_notes(
                 st[7] += lapses
                 if lapses >= 4:
                     st[9] += 1
-                if lapses >= 2:
-                    st[10] += 1
             elif ivl > 0:
                 st[2] += 1
                 st[8] += 1
@@ -315,9 +317,9 @@ def _aggregate_notes(
             st[5] = st[0]  # hy_total
             st[6] = st[4]  # hy_suspended
         if is_leech_note(tags) and st[8] > 0:
-            # Matches Browser query: -is:suspended -is:new (prop:lapses>=2 OR tag:leech)
+            # Matches Browser query: -is:suspended -is:new prop:ivl<21 (prop:lapses>=2 OR tag:leech)
             st[9] = max(st[9], st[8])
-            st[10] = max(st[10], st[8])
+            st[10] = max(st[10], st[2] - st[14])
 
     return note_stats, note_tags, note_did, note_dids
 

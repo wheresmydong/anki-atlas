@@ -1,6 +1,6 @@
 # Anki Atlas
 
-An **offline, read-only** knowledge map and mastery explorer for Anki. Works out of the box with any hierarchical `::` tag tree, flat tag set, or subdeck hierarchy—and includes automatic USMLE Step 1 / Step 2 subject mapping and resource tag overlays for AnKing decks.
+An **offline** knowledge map and mastery explorer for Anki. See what you know, then study or practice any topic from the map. Works out of the box with any hierarchical `::` tag tree, flat tag set, or subdeck hierarchy—and includes automatic USMLE Step 1 / Step 2 subject mapping and resource tag overlays for AnKing decks.
 
 ## Key Features
 
@@ -8,10 +8,12 @@ An **offline, read-only** knowledge map and mastery explorer for Anki. Works out
 - **Works with Any Deck Structure:** Automatically builds a clean 3-level hierarchy from your nested `::` tags (including multi-root decks), flat tags, or subdecks—no manual configuration required. Cards temporarily inside Filtered/Practice Decks stay mapped to their home deck.
 - **Deep Tag, Card Text & Medical Synonym Search (`/`):** Top-level map stays uncluttered at 3 levels, while clicking any leaf topic expands **Specific Tags Inside** (Level 4–5+) and search matches card text, deep tags, and clinical synonyms with full `↑ / ↓ / Enter` keyboard navigation.
 - **Due Today, Multi-Select Tag Highlights & Filters:** Filter by **Due Today / Overdue**, **Suspended Gaps**, **Weak / Lapsed**, or **Reviewed (7d / 30d)**, and combine multiple subdecks or resource tags (`Tags`) with exact union counts and one-click **Clear Filters**.
-- **Calm Topic Inspector & Non-Rescheduling Practice Decks:** Inspect progress at a glance with **Open Gaps** / **Open Due**, adaptive non-rescheduling **Practice Decks** (`resched=False`, ordered least-solid / most-lapsed / most-overdue first), instant **Suspended Cards by Resource** pills, and expandable **Sample Cards**.
+- **Study or Practice Any Topic:** One button starts a temporary deck from the topic you are looking at. **Study** is real reviews: your answers set each card's next due date. **Practice** changes no due dates. The arrow next to it lets you pick all, due, or new cards, only high-yield ones, or a number of cards. Due cards come first, and daily limits don't apply.
+- **Borrow Suspended Cards:** Tick **Include suspended** to use a topic's suspended cards. When a Study deck ends, the ones you answered stay active and the rest are suspended again. After Practice, all of them are suspended again.
+- **Calm Topic Inspector:** Inspect progress at a glance with **Open Gaps** and **Due** links into the Browser, instant **Suspended Cards by Resource** pills, and expandable **Sample Cards**.
 - **Cross-Topic Bridges & Pathway Tracing:** Hover or click any topic on the 2D/3D map to reveal Shared-Card Bridges with card-count pills, browse **Related Topics** in the Inspector, isolate neighborhoods (`F`), or trace shortest pathways between topics.
 - **Light / Dark / Auto & 4 Color Palettes (`···`):** Override Light/Dark mode independently of Anki and choose between **Anki** (refined blue New, smooth green Young→Mature, hatched warm yellow Suspended), **Minimal**, **Pastel**, and **Colorblind** (Okabe-Ito).
-- **100% Offline & Collection-Safe:** Zero external requests, CDNs, or telemetry; never modifies your notes, tags, or card scheduling.
+- **100% Offline & Collection-Safe:** Zero external requests, CDNs, or telemetry. Looking around the map changes nothing, and Atlas never edits your notes or tags. Your cards change only when you start a Study or Practice deck, as described above. There is one Atlas deck at a time; when you finish it, press **End**, or start another topic, its cards go back to their own decks.
 
 ## Opening Anki Atlas
 
@@ -23,8 +25,8 @@ An **offline, read-only** knowledge map and mastery explorer for Anki. Works out
 # Run pure-Python unit tests
 python3 -m unittest discover -s tests -v
 
-# Run full Qt WebEngine + Anki backend tests (macOS Anki venv)
-QT_QPA_PLATFORM=offscreen ~/Library/Application\ Support/AnkiProgramFiles/.venv/bin/python -m unittest discover -s tests -v
+# Run every test, including the real Atlas window and Anki's engine (macOS Anki venv, nothing opens on screen)
+~/Library/Application\ Support/AnkiProgramFiles/.venv/bin/python tests/run_all.py
 
 # Package local and AnkiWeb .ankiaddon zips into dist/
 python3 build.py

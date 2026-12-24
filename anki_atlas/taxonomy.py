@@ -334,8 +334,10 @@ def is_high_yield_note(tags: Iterable[str]) -> bool:
     """Return True if note carries AnKing high-yield or generic high_yield tags."""
     for t in tags:
         low = t.lower()
-        if "low/highyield" in low or "highyield" in low:
+        if "highyield" in low:
             tail = low.rsplit("::", 1)[-1]
+            if re.match(r"[3-9]-", tail):  # AnKing's own lower levels, e.g. ^HighYield::3-LowYield
+                continue
             if tail.startswith("1-highyield") or tail.startswith("2-relativelyhighyield"):
                 return True
         for seg in low.split("::"):

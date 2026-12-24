@@ -28,14 +28,13 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from anki_atlas.graph import build_browser_query, build_graph, extract_clean_tokens
+from anki_atlas.session import start_deck
 from anki_atlas.taxonomy import extract_step_paths
 from anki_atlas.window import (
-    DYN_DUEPRIORITY,
     _col_cache_key,
     _extract_raw_prefixes_from_query,
     _load_config,
     build_atlas_from_col,
-    create_or_rebuild_cram_deck,
     inspect_node_in_col,
     search_collection_for_atlas,
 )
@@ -292,7 +291,7 @@ class TestAuditedBackendBugs(unittest.TestCase):
 
 class TestAuditedAnkiCollectionBugs(unittest.TestCase):
     @unittest.skipUnless(HAS_ANKI, "Requires Anki backend")
-    def test_cram_deck_sanitizes_double_colon_and_respects_order(self):
+    def test_deck_title_with_double_colon_makes_no_subdeck(self):
         with tempfile.TemporaryDirectory() as td:
             col = Collection(os.path.join(td, "collection.anki2"))
             try:
@@ -304,15 +303,12 @@ class TestAuditedAnkiCollectionBugs(unittest.TestCase):
                 col.add_note(n1, col.decks.get_current_id())
 
                 # Title with :: must NOT create nested subdeck
-                dname, did, cnt = create_or_rebuild_cram_deck(
-                    col, "Cardio::Heart Failure", "tag:topic_a", limit=25, order=4
-                )
-                self.assertNotIn("::", dname)
-                self.assertGreater(did, 0)
-                self.assertEqual(cnt, 1)
-                deck = col.decks.get(did)
-                self.assertEqual(deck["terms"][0][2], 4)
-                self.assertIs(deck["resched"], False)
+                for mode in ("practice", "study"):
+                    made = start_deck(col, "Cardio::Heart Failure", "tag:topic_a", mode, limit=25)
+                    deck = col.decks.get(made.did)
+                    self.assertNotIn("::", deck["name"])
+                    self.assertEqual(made.count, 1)
+                    self.assertIs(deck["resched"], mode == "study")
             finally:
                 col.close()
 
@@ -499,11 +495,9 @@ class TestAuditedAnkiCollectionBugs(unittest.TestCase):
                 col.update_card(c3)
 
                 # Pull n1 into a live Filtered Practice Deck (sets card.did = filtered, card.odid = AnKing Step Deck)
-                dname, fdid, pulled = create_or_rebuild_cram_deck(
-                    col, "Cardiology", '"deck:AnKing Step Deck"', limit=10
-                )
-                self.assertEqual(pulled, 1)
-                self.assertGreater(fdid, 0)
+                made = start_deck(col, "Cardiology", '"deck:AnKing Step Deck"')
+                self.assertEqual(made.count, 1)
+                self.assertGreater(made.did, 0)
 
                 # Rebuild Atlas WHILE card n1 sits inside the Filtered Deck -> n1 MUST NOT vanish from AnKing Step Deck!
                 payload = build_atlas_from_col(col, deck_filter="AnKing Step Deck", exam_scope="all")
@@ -635,17 +629,19 @@ class TestAuditedUiBehavior(unittest.TestCase):
             document.getElementById("btn-overlay-clear")?.click();
             document.body.click();
 
-            // 3. Adaptive Practice Deck: >100 cards (Cardiology = 120) shows split caret; <=100 (Renal = 12) shows 1-click button
+            // 3. Study / Practice button: always the whole topic, the arrow is always there, a typed number limits it
             window.atlasLocateNode("L1:Cardiology");
-            const hasSplitOnLarge = Boolean(document.getElementById("act-cram-caret"));
-            const largeBtnText = document.getElementById("act-cram")?.textContent?.trim() || "";
-            // Test choosing 100 from split menu
-            document.getElementById("act-cram-caret")?.click();
-            document.querySelector('[data-cram-size="100"]')?.click();
+            const hasSplitOnLarge = Boolean(document.getElementById("deck-caret"));
+            const largeBtnText = document.getElementById("deck-go")?.textContent?.trim() || "";
+            document.getElementById("deck-caret")?.click();
+            const howMany = document.getElementById("deck-limit");
+            howMany.value = "100";
+            howMany.dispatchEvent(new Event("input"));
+            document.getElementById("deck-start")?.click();
 
             window.atlasLocateNode("L1:Renal");
-            const hasSplitOnSmall = Boolean(document.getElementById("act-cram-caret"));
-            const smallBtnText = document.getElementById("act-cram")?.textContent?.trim() || "";
+            const hasSplitOnSmall = Boolean(document.getElementById("deck-caret"));
+            const smallBtnText = document.getElementById("deck-go")?.textContent?.trim() || "";
 
             // 4. Related Topics in Inspector has clickable Cards button (zero concept edges on canvas)
             document.getElementById("ins-tab-conn")?.click();
@@ -682,14 +678,14 @@ class TestAuditedUiBehavior(unittest.TestCase):
         self.assertIn("2 untagged cards", res["unmappedText"])
         self.assertEqual(res["cardioDockMetric"], "120")
         self.assertTrue(res["hasSplitOnLarge"])
-        self.assertEqual(res["largeBtnText"], "Practice 50")
-        self.assertFalse(res["hasSplitOnSmall"])
-        self.assertEqual(res["smallBtnText"], "Practice 12 Cards")
+        self.assertEqual(res["largeBtnText"], "Practice 120")
+        self.assertTrue(res["hasSplitOnSmall"])
+        self.assertEqual(res["smallBtnText"], "Practice 12")
         self.assertIn("Related Topics", res["connText"])
         self.assertTrue(res["relatedHasBrowse"])
         self.assertFalse(res["cardsByTitle"].get("Cardiology", True))
         self.assertTrue(res["cardsByTitle"].get("Renal", False))
-        self.assertTrue(any('"limit":100' in c for c in res["pycmds"] if c.startswith("atlas:cram:")))
+        self.assertTrue(any('"limit":100' in c for c in res["pycmds"] if c.startswith("atlas:deck_start:")))
         self._view = view
         _QT_APP.processEvents()
 
@@ -832,7 +828,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
             if (instantPill) instantPill.click();
             const resGapBrowserCmd = window.__pycmds.slice(beforeBrowser).find((c) => c.startsWith("atlas:browser:")) || "";
 
-            // 5. Due Today filter + Tag Highlight overlay combo -> Practice Due 50 sends order=8 (DYN_DUEPRIORITY) + overlay query
+            // 5. Due Today filter + Tag Highlight overlay combo -> the button takes only due cards with that tag
             const sp = document.getElementById("spotlight-select");
             sp.value = "due";
             sp.dispatchEvent(new Event("change"));
@@ -850,10 +846,10 @@ class TestAuditedUiBehavior(unittest.TestCase):
             if (pathomaCb2) pathomaCb2.click();
             document.body.click();
             const duePrimaryText = document.getElementById("act-due")?.textContent?.trim() || "";
-            const duePracticeText = document.getElementById("act-cram")?.textContent?.trim() || "";
+            const duePracticeText = document.getElementById("deck-go")?.textContent?.trim() || "";
             const beforeCram = window.__pycmds.length;
-            document.getElementById("act-cram")?.click();
-            const dueCramCmd = window.__pycmds.slice(beforeCram).find((c) => c.startsWith("atlas:cram:")) || "";
+            document.getElementById("deck-go")?.click();
+            const dueCramCmd = window.__pycmds.slice(beforeCram).find((c) => c.startsWith("atlas:deck_start:")) || "";
             document.getElementById("btn-overlay-menu").click();
             document.getElementById("btn-overlay-clear")?.click();
             document.body.click();
@@ -947,10 +943,9 @@ class TestAuditedUiBehavior(unittest.TestCase):
         self.assertIn("Boards & Beyond", res["instantResText"])
         self.assertIn("is:suspended", res["resGapBrowserCmd"])
         self.assertEqual(res["dueTabLabel"], "Due")
-        self.assertIn("Open Due (110)", res["duePrimaryText"])
-        self.assertEqual(res["duePracticeText"], "Practice Due 50")
-        self.assertIn(f'"order":{DYN_DUEPRIORITY}', res["dueCramCmd"])
-        self.assertIn("is:due", res["dueCramCmd"])
+        self.assertIn("Due (110)", res["duePrimaryText"])
+        self.assertEqual(res["duePracticeText"], "Practice 110")
+        self.assertIn('"scope":"due"', res["dueCramCmd"])
         self.assertIn("Pathoma", res["dueCramCmd"])
         self.assertIn("Pathology", res["crumbAtL2"])
         self.assertNotIn("Pathology", res["crumbAfterEsc1"])
@@ -1051,17 +1046,17 @@ class TestAuditedUiBehavior(unittest.TestCase):
             (2, "#AK_Step1_v12::#FirstAid::12_Neurology::01_Anatomy::01_Cranial", "CN"),
             # 3. 75% mature -> MUST be Mastered (step 4)
             (3, "#AK_Step1_v12::#FirstAid::01_Biochem::05_Nutrition::01_Vitamins", "VitD"),
-            # 4. 100% suspended + Pathoma -> MUST be Suspended AND Practice (0 active) even with Pathoma active!
+            # 4. 100% suspended + Pathoma -> MUST be Suspended even with Pathoma active!
             (4, "#AK_Step1_v12::#FirstAid::11_MSK::02_Pathology::01_Osteo #AK_Step1_v12::#Pathoma::MSK", "Osteo"),
         ]
         cards = []
         due_cids = set()
-        # Note 1: 52 new, 48 mature (5 of which are weak & due)
+        # Note 1: 52 new, 43 mature, 5 young that are weak & due (mature cards never count as weak)
         for i in range(52):
             cards.append((1000 + i, 1, 1, 0, 0, 0, 0))
         for i in range(48):
             cid = 1100 + i
-            cards.append((cid, 1, 1, 2, 30, 3 if i < 5 else 0, 2500))
+            cards.append((cid, 1, 1, 2, 10 if i < 5 else 30, 3 if i < 5 else 0, 2500))
             if i < 5:
                 due_cids.add(cid)
         # Note 2: 20 new
@@ -1139,7 +1134,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
             // 3. Combined Due Today + Pathoma Tag Highlight:
             //    - Tagged dock excludes 0-due Osteo
             //    - HUD mentions both Pathoma + Due Today
-            //    - Osteo (100% suspended) still shows "Practice (0 active)" even with Pathoma active!
+            //    - Osteo (100% suspended) offers its suspended cards instead of a dead end
             const sp = document.getElementById("spotlight-select");
             sp.value = "due";
             sp.dispatchEvent(new Event("change"));
@@ -1149,7 +1144,9 @@ class TestAuditedUiBehavior(unittest.TestCase):
             const dockTextsCombo = Array.from(document.querySelectorAll("#dock-list .subj-name")).map((e) => e.textContent.trim());
             const hudCombo = document.getElementById("hud-stats").textContent;
             document.querySelector('#grid-view [data-grid-drill="L1:MSK"]')?.click();
-            const osteoPracticeWithOv = document.getElementById("act-cram")?.textContent?.trim() || "";
+            const askedOsteo = window.__pycmds.filter((c) => c.startsWith("atlas:deck_counts:")).pop();
+            window.atlasReceiveDeckCounts(JSON.parse(askedOsteo.slice("atlas:deck_counts:".length)).key, {{ due: [0, 0, 0, 0], new: [0, 0, 7, 0], later: [0, 0, 0, 0], buried: 0, held: 0 }});
+            const osteoPracticeWithOv = document.getElementById("deck-go")?.textContent?.trim() || "";
             const noDupHudClearInGrid = !document.getElementById("hud-clear-filters");
             document.getElementById("grid-clear-filters")?.click();
             const clearedSp = document.getElementById("spotlight-select").value;
@@ -1212,10 +1209,10 @@ class TestAuditedUiBehavior(unittest.TestCase):
         self.assertTrue(res["hasFocusPad"])
         self.assertTrue(res["focusExitedOnAll"])
         self.assertTrue(res["backAtAllSubjects"])
-        # Combined filter + overlay consistency + 0 active practice fix + Clear Filters
+        # Combined filter + overlay consistency + fully suspended topic + Clear Filters
         self.assertNotIn("Osteo", res["dockTextsCombo"])
         self.assertIn("Pathoma + Due Today", res["hudCombo"])
-        self.assertEqual(res["osteoPracticeWithOv"], "Practice (0 active)")
+        self.assertEqual(res["osteoPracticeWithOv"], "Practice 7")  # suspended cards are offered, no dead end
         self.assertTrue(res["noDupHudClearInGrid"])
         self.assertEqual(res["clearedSp"], "all")
         self.assertEqual(res["clearedOvLabel"], "Tags")

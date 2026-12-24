@@ -111,6 +111,45 @@ def _on_top_toolbar_links(links: list[str], toolbar: Any) -> None:
         links.append(link)
 
 
+def _finish_done_deck(*_args: Any) -> None:
+    """A Study / Practice deck with no cards left puts itself away, even with Atlas closed."""
+    from aqt import mw
+
+    from . import session
+
+    col = getattr(mw, "col", None)
+    if col is None or mw.state != "deckBrowser":
+        return
+    try:
+        if not session.is_finished(col):
+            return
+    except Exception:
+        return
+    from aqt.operations import CollectionOp
+
+    CollectionOp(mw, session.end_deck).failure(lambda _err: None).run_in_background()
+
+
+def _on_collection_did_load(*_args: Any) -> None:
+    from aqt import mw
+
+    from . import session
+
+    if mw.pm.profile is not None:
+        session.ended_here = mw.pm.profile.setdefault("ankiAtlasEnded", {})
+
+
+def _on_answer(*_args: Any) -> None:
+    from aqt import mw
+
+    from . import session
+
+    try:
+        session.show_hidden_siblings(mw.col)
+    except Exception:
+        pass
+
+
 def _on_profile_will_close() -> None:
     global _atlas_window
     from .window import clear_cache
@@ -132,7 +171,11 @@ def _init() -> None:
         return
 
     gui_hooks.top_toolbar_did_init_links.append(_on_top_toolbar_links)
+    gui_hooks.collection_did_load.append(_on_collection_did_load)
     gui_hooks.profile_will_close.append(_on_profile_will_close)
+    gui_hooks.state_did_change.append(_finish_done_deck)
+    gui_hooks.sync_did_finish.append(_finish_done_deck)
+    gui_hooks.reviewer_did_answer_card.append(_on_answer)
     gui_hooks.reviewer_will_show_context_menu.append(_on_reviewer_context_menu)
     gui_hooks.browser_will_show_context_menu.append(_on_browser_context_menu)
 

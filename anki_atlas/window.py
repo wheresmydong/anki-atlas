@@ -8,9 +8,11 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from typing import Any
 
+from . import session as deck_session
 from .graph import build_graph
 from .taxonomy import (
     OVERLAY_RESOURCES,
@@ -41,15 +43,21 @@ _SNIP_CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::[^{}]*)?\}\}", re.DOTALL)
 _SNIP_HTML_RE = re.compile(r"<[^>]+>")
 _UNESCAPE_RE = re.compile(r"\\(.)")
 
-# Anki Filtered Deck order constants (matches anki.consts.DYN_*)
-DYN_SMALLINT = 2
-DYN_LAPSES = 4
-DYN_DUEPRIORITY = 8
 _VALID_PALETTES = frozenset({"anki", "minimal", "pastel", "colorblind"})
 _VALID_THEMES = frozenset({"auto", "light", "dark"})
 
 # Cache keyed by (profile_name, col_mod, suspended_count, max_rev_id, sched_today, deck_filter, exam_scope)
 _GRAPH_CACHE: dict[tuple[str, int, int, int, int, str, str], dict[str, Any]] = {}
+_DRAWING = threading.Lock()  # one map at a time
+_CACHE_MAX = 4  # a build is stored under up to two keys
+
+
+def _cache_store(key: tuple[str, int, int, int, int, str, str], payload: dict[str, Any]) -> None:
+    """Keep only the newest maps; each one is several megabytes."""
+    _GRAPH_CACHE.pop(key, None)
+    _GRAPH_CACHE[key] = payload
+    while len(_GRAPH_CACHE) > _CACHE_MAX:
+        _GRAPH_CACHE.pop(next(iter(_GRAPH_CACHE)))
 
 
 def clear_cache() -> None:
@@ -77,16 +85,17 @@ def build_page_parts(web_dir: str | None = None) -> tuple[str, str]:
     return head_html, body_html
 
 
-def build_atlas_from_col(
-    col: Any,
-    deck_filter: str = "auto",
-    exam_scope: str = "all",
-) -> dict[str, Any]:
-    """Read notes, cards, decks, and 30d revlog read-only from an open Anki collection."""
+def build_atlas_from_col(col: Any, deck_filter: str = "auto", exam_scope: str = "all") -> dict[str, Any]:
+    """Read an open Anki collection and turn it into the map."""
+    return build_graph(**read_col(col), deck_filter=deck_filter, exam_scope=exam_scope)
+
+
+def read_col(col: Any) -> dict[str, Any]:
+    """Read notes, cards, decks, and 30d revlog read-only: the only part of a build that needs the collection."""
     notes_rows = col.db.all("SELECT id, tags, flds FROM notes")
     # Preserve home deck (odid) for cards currently pulled into temporary Filtered/Practice Decks
     cards_rows = col.db.all(
-        "SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses, factor FROM cards"
+        f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, {deck_session.HOME_QUEUE_SQL}, ivl, lapses, factor FROM cards"
     )
     decks_map = {d.id: d.name for d in col.decks.all_names_and_ids()}
     now_ms = int(time.time() * 1000)
@@ -97,64 +106,17 @@ def build_atlas_from_col(
     except Exception:
         revlog_recent = {}
     try:
-        due_cids = set(int(c) for c in col.find_cards("is:due"))
+        due_cids = deck_session.due_card_ids(col)
     except Exception:
         due_cids = set()
-    return build_graph(
-        notes_rows,
-        cards_rows,
-        decks_map,
-        deck_filter=deck_filter,
-        exam_scope=exam_scope,
-        revlog_recent=revlog_recent,
-        now_ms=now_ms,
-        due_cids=due_cids,
-    )
-
-
-def create_or_rebuild_cram_deck(
-    col: Any,
-    title: str,
-    query: str,
-    limit: int = 50,
-    order: int = DYN_SMALLINT,
-) -> tuple[str, int, int]:
-    """Create or rebuild a non-rescheduling Filtered Practice Deck for a topic/pathway/overlay.
-
-    Returns ``(deck_name, did, card_count)``.
-    """
-    sanitized = re.sub(r":+", " - ", title or "Study")
-    clean_title = re.sub(r"[\r\n\t]+", " ", sanitized).strip()[:42] or "Study"
-    deck_name = f"Atlas Practice — {clean_title}"
-    existing = col.decks.by_name(deck_name)
-    created_new = False
-    if existing and existing.get("dyn", 0) == 1:
-        did = existing["id"]
-    else:
-        if existing:
-            deck_name = f"{deck_name} (Practice)"
-            existing2 = col.decks.by_name(deck_name)
-            if existing2 and existing2.get("dyn", 0) == 1:
-                did = existing2["id"]
-            else:
-                did = col.decks.new_filtered(deck_name)
-                created_new = True
-        else:
-            did = col.decks.new_filtered(deck_name)
-            created_new = True
-
-    deck = col.decks.get(did)
-    capped_limit = max(1, min(200, int(limit)))
-    safe_order = int(order) if int(order) in range(0, 9) else DYN_SMALLINT
-    deck["terms"] = [[query.strip(), capped_limit, safe_order]]
-    deck["resched"] = False
-    col.decks.save(deck)
-    col.sched.rebuild_filtered_deck(did)
-    count = len(col.find_cards(escape_anki_deck(deck_name)))
-    if count == 0 and created_new:
-        col.decks.remove([did])
-        return (deck_name, 0, 0)
-    return (deck_name, did, count)
+    return {
+        "notes_rows": notes_rows,
+        "cards_rows": cards_rows,
+        "decks_map": decks_map,
+        "revlog_recent": revlog_recent,
+        "now_ms": now_ms,
+        "due_cids": due_cids,
+    }
 
 
 def _clean_card_snippet(flds: str, max_len: int = 120) -> str:
@@ -235,7 +197,7 @@ def inspect_node_in_col(
         for nid, tags_str, flds in col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *chunk):
             notes_map[int(nid)] = (tags_str or "", flds or "")
         for cid, nid, did, queue, ivl, lapses in col.db.all(
-            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses FROM cards WHERE nid IN ({ph})",
+            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, {deck_session.HOME_QUEUE_SQL}, ivl, lapses FROM cards WHERE nid IN ({ph})",
             *chunk,
         ):
             cards_rows.append((int(cid), int(nid), int(did), int(queue), int(ivl), int(lapses)))
@@ -273,7 +235,7 @@ def inspect_node_in_col(
         if lapses > st[5]:
             st[5] = lapses
         is_active = st_name in ("mature", "young")
-        if is_active and (lapses >= 2 or nid in leech_nids):
+        if is_active and ivl < 21 and (lapses >= 2 or nid in leech_nids):
             weak_cards.append((cid, nid, did))
 
     # Top 15 representative card previews (1 per note, prioritizing suspended then weak)
@@ -286,7 +248,7 @@ def inspect_node_in_col(
         snip = _clean_card_snippet(notes_map[nid][1])
         if not snip:
             continue
-        is_weak = st_name in ("mature", "young") and (lapses >= 2 or nid in leech_nids)
+        is_weak = st_name == "young" and ivl < 21 and (lapses >= 2 or nid in leech_nids)
         prio = 0 if st_name == "suspended" else (1 if is_weak else (2 if st_name != "mature" else 3))
         card_samples.append((prio, cid, snip, st_name, lapses))
     card_samples.sort(key=lambda x: (x[0], -x[4], x[1]))
@@ -352,13 +314,13 @@ def inspect_node_in_col(
     target_cards = susp_cards if gap_mode == "suspended" else weak_cards
     gap_sources: list[dict[str, Any]] = []
     if target_cards:
-        gap_suffix = "is:suspended" if gap_mode == "suspended" else "-is:suspended -is:new (prop:lapses>=2 OR tag:leech)"
+        gap_suffix = "is:suspended" if gap_mode == "suspended" else "-is:suspended -is:new prop:ivl<21 (prop:lapses>=2 OR tag:leech)"
         gap_base = f"({query}) {gap_suffix}"
 
         subdeck_counts: collections.Counter[str] = collections.Counter()
         for _cid, _nid, did in target_cards:
             dname = decks_map.get(did, "")
-            if not dname or "Filtered Deck" in dname or dname.startswith("Atlas Study") or dname.startswith("Atlas Practice"):
+            if not dname or "Filtered Deck" in dname or dname.startswith(("Atlas Study —", "Atlas Practice —")):
                 continue
             if deck_filter and deck_filter not in ("ALL", "auto"):
                 if dname == deck_filter or not dname.startswith(deck_filter + "::"):
@@ -518,7 +480,7 @@ def search_collection_for_atlas(
         for nid, tags_str, flds in col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *chunk):
             notes_rows.append((int(nid), tags_str or "", flds or ""))
         for cid, nid, did, queue, ivl, lapses in col.db.all(
-            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, queue, ivl, lapses FROM cards WHERE nid IN ({ph})",
+            f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, {deck_session.HOME_QUEUE_SQL}, ivl, lapses FROM cards WHERE nid IN ({ph})",
             *chunk,
         ):
             cards_by_nid[int(nid)].append((int(cid), int(did), int(queue), int(ivl), int(lapses)))
@@ -723,6 +685,7 @@ def _load_config(mw: Any) -> dict[str, Any]:
         "view_mode": "grid",
         "theme": "auto",
         "palette": "anki",
+        "deck_mode": "practice",
         "window_width": 1340,
         "window_height": 860,
     }
@@ -739,10 +702,17 @@ def _load_config(mw: Any) -> dict[str, Any]:
         merged["palette"] = "colorblind"
     elif merged["palette"] == "default":
         merged["palette"] = "anki"
-    if merged["palette"] not in _VALID_PALETTES:
+    for k in ("window_width", "window_height"):
+        try:
+            merged[k] = int(merged[k])
+        except (TypeError, ValueError):
+            merged[k] = defaults[k]
+    if str(merged["palette"]) not in _VALID_PALETTES:
         merged["palette"] = "anki"
-    if merged["theme"] not in _VALID_THEMES:
+    if str(merged["theme"]) not in _VALID_THEMES:
         merged["theme"] = "auto"
+    if str(merged["deck_mode"]) not in deck_session.MODES:
+        merged["deck_mode"] = "practice"
     return merged
 
 
@@ -758,9 +728,11 @@ def _save_config(mw: Any, updates: dict[str, Any]) -> None:
 def create_atlas_window(mw: Any) -> Any:
     """Create and return an AtlasWindow bound to Anki's main window."""
     import aqt
-    from aqt.operations import QueryOp
-    from aqt.qt import QDialog, Qt, QVBoxLayout
+    from aqt import gui_hooks
+    from aqt.operations import CollectionOp, QueryOp
+    from aqt.qt import QDialog, QEvent, Qt, QVBoxLayout
     from aqt.theme import theme_manager
+    from aqt.utils import tooltip
     from aqt.webview import AnkiWebView
 
     class AtlasWindow(QDialog):
@@ -777,17 +749,26 @@ def create_atlas_window(mw: Any) -> Any:
             self._search_token = 0
             self._web_ready = False
             self._pending_payload: dict[str, Any] | None = None
+            self._pending_error = ""
             self._pending_locate_id: str | None = None
             self._loaded_node_ids: set[str] = set()
             self._use_step_subjects: bool = True
             self._taxonomy_mode: str = "step_subjects"
             self._tag_strip_root: str = ""
+            self._shown_key: Any = None  # cache key of the map on screen
+            self._building_key: Any = None
+            self._closed = False
 
             self.setWindowTitle("Anki Atlas")
+            # On a MacBook with a camera notch, Qt reserves the notch's height when the window opens tall, then
+            # keeps that empty strip at the top until the next resize. This window never sits under the notch.
+            self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
+            self.setMinimumSize(880, 580)
             self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
             w = max(880, int(self._cfg.get("window_width", 1340)))
             h = max(580, int(self._cfg.get("window_height", 860)))
-            self.resize(w, h)
+            room = main_win.screen().availableGeometry()  # wider than the screen, it comes back from full screen cut off
+            self.resize(min(w, room.width()), min(h, room.height()))
 
             layout = QVBoxLayout(self)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -807,12 +788,149 @@ def create_atlas_window(mw: Any) -> Any:
             )
             # Start background graph build immediately; delivery waits cleanly for atlas:ready
             self._load_graph(self._deck_filter, self._exam_scope)
+            gui_hooks.operation_did_execute.append(self._on_operation)
+
+        def _on_operation(self, _changes: Any, _handler: Any) -> None:
+            """Undo works from this window too (End, then Cmd+Z), so the deck line has to follow."""
+            if self.isActiveWindow():
+                self._push_deck()
 
         def reload_current(self) -> None:
-            """Refresh graph and Auto theme when re-focused if collection or Anki theme changed."""
-            if self._web_ready:
-                self._push_prefs()
-            self._load_graph(self._deck_filter, self._exam_scope)
+            """Refresh the theme and, only if the collection changed, the map. Never loses the user's place."""
+            if not self._web_ready:
+                return
+            self._push_prefs()
+            self._refresh_if_changed()
+
+        def event(self, event: Any) -> bool:
+            if event.type() == QEvent.Type.WindowActivate and self._web_ready:
+                self._refresh_if_changed()
+            return bool(super().event(event))
+
+        def _refresh_if_changed(self) -> None:
+            """Studied or unsuspended cards elsewhere? Rebuild quietly in the background."""
+            col = getattr(self._mw, "col", None)
+            if col is None:
+                return
+            if self._finish_deck_if_done():
+                return  # comes back here once the deck is put away
+            self._push_deck()
+            key = _col_cache_key(self._mw, col, self._deck_filter, self._exam_scope)
+            if key not in (self._shown_key, self._building_key):
+                self._load_graph(self._deck_filter, self._exam_scope, quiet=True)
+
+        # --- Study / Practice deck ---
+        def _push_deck(self) -> None:
+            col = getattr(self._mw, "col", None)
+            if col is None or not self._web_ready:
+                return
+            try:
+                status = deck_session.deck_status(col)
+            except Exception:
+                status = None
+            self._js(f"window.atlasSetDeck({json.dumps(status)});")
+
+        def _js(self, code: str) -> None:
+            """Run code in the page, unless the window was closed in the meantime."""
+            if not self._web_ready:
+                return
+            try:
+                self.web.eval(code)
+            except RuntimeError:
+                pass
+
+        def _finish_deck_if_done(self) -> bool:
+            col = getattr(self._mw, "col", None)
+            if col is None or self._mw.state == "review":
+                return False
+            try:
+                if not deck_session.is_finished(col):
+                    return False
+            except Exception:  # the collection is closed for a moment during a full sync
+                return False
+            self._end_deck()
+            return True
+
+        def _go_study(self, did: int) -> None:
+            col = getattr(self._mw, "col", None)
+            if col is None:
+                return
+            col.decks.select(did)
+            deck_session.show_hidden_siblings(col)
+            # Straight to the card, like Anki's own Study Now. Going through the deck page first would let that page,
+            # which Anki draws a moment later, land on top of the card.
+            col.startTimebox()
+            self._mw.moveToState("review")
+            if self._mw.isMinimized():
+                self._mw.showNormal()
+            self._mw.raise_()
+            self._mw.activateWindow()
+
+        def _start_deck(self, data: dict[str, Any]) -> None:
+            query = str(data.get("query") or "").strip()
+            mode = str(data.get("mode") or "practice")
+            if getattr(self._mw, "col", None) is None or not query:
+                return
+            try:
+                limit = int(data.get("limit") or 0) or None
+            except (TypeError, ValueError):
+                limit = None
+
+            def op(col: Any) -> Any:
+                return deck_session.start_deck(
+                    col,
+                    title=str(data.get("title") or ""),
+                    query=query,
+                    mode=mode,
+                    scope=str(data.get("scope") or "all"),
+                    include_suspended=bool(data.get("suspended")),
+                    high_yield=bool(data.get("high_yield")),
+                    limit=limit,
+                    node_id=str(data.get("node_id") or ""),
+                )
+
+            def done(res: Any) -> None:
+                self._push_deck()
+                # Once Anki has announced the change; a review opened before that shows its first card twice
+                self._mw.progress.single_shot(0, lambda: opened(res))
+
+            def opened(res: Any) -> None:
+                self._go_study(res.did)
+                counts = "Your answers count." if res.mode == "study" else "Your due dates won't change."
+                label = "Study" if res.mode == "study" else "Practice"
+                tooltip(f"{label}: {res.count:,} {'card' if res.count == 1 else 'cards'}. {counts}", parent=self._mw)
+
+            def failed(err: Exception) -> None:
+                msg = str(err) if isinstance(err, deck_session.NothingToStudy) else f"Could not make the deck: {err}"
+                self._js(f"window.atlasToast({json.dumps(msg)});")
+
+            CollectionOp(self._mw, op).success(done).failure(failed).run_in_background()
+
+        def _end_deck(self) -> None:
+            col = getattr(self._mw, "col", None)
+            if col is None:
+                return
+            # Only leave Anki's screen if it is showing this deck; a review of another deck goes on.
+            status = deck_session.deck_status(col)
+            inside = status is not None and int(col.decks.selected()) == status["did"]
+
+            def done(res: Any) -> None:
+                self._push_deck()
+                if inside and self._mw.state in ("overview", "review"):
+                    self._mw.moveToState("deckBrowser")
+                parts = []
+                if res.returned:
+                    parts.append(f"{res.returned:,} back in their own deck")
+                if res.resuspended:
+                    parts.append(f"{res.resuspended:,} suspended again")
+                msg = f"{res.title or 'Atlas deck'} {'ended' if res.returned else 'finished'}" + (f": {', '.join(parts)}." if parts else ".")
+                self._js(f"window.atlasToast({json.dumps(msg)});")
+                self._refresh_if_changed()
+
+            def failed(err: Exception) -> None:
+                self._js(f"window.atlasToast({json.dumps(f'Could not end the deck: {err}')});")
+
+            CollectionOp(self._mw, deck_session.end_deck).success(done).failure(failed).run_in_background()
 
         def _push_prefs(self) -> None:
             pal = str(self._cfg.get("palette") or "anki")
@@ -825,6 +943,7 @@ def create_atlas_window(mw: Any) -> Any:
                 "colorblind_mode": pal == "colorblind",
                 "deck_filter": self._deck_filter,
                 "exam_scope": self._exam_scope,
+                "deck_mode": str(self._cfg.get("deck_mode") or "practice"),
             }
             self.web.eval(f"window.atlasInitPrefs({json.dumps(prefs)});")
 
@@ -910,7 +1029,7 @@ def create_atlas_window(mw: Any) -> Any:
                 self._pending_locate_id = None
                 self.web.eval(f"window.atlasLocateNode({json.dumps(loc)});")
 
-        def _load_graph(self, deck_filter: str, exam_scope: str, force: bool = False) -> None:
+        def _load_graph(self, deck_filter: str, exam_scope: str, force: bool = False, quiet: bool = False) -> None:
             col = getattr(self._mw, "col", None)
             if col is None:
                 if self._web_ready:
@@ -920,45 +1039,72 @@ def create_atlas_window(mw: Any) -> Any:
             self._deck_filter = deck_filter or "auto"
             self._exam_scope = exam_scope if exam_scope in ("all", "step1", "step2") else "all"
             key = _col_cache_key(self._mw, col, self._deck_filter, self._exam_scope)
-            if not force and key in _GRAPH_CACHE:
-                payload = _GRAPH_CACHE[key]
-                self._deliver_payload(payload)
+            if key == self._building_key and not force:  # that very map is already on its way
+                if self._web_ready and not quiet:
+                    self.web.eval("window.atlasSetLoading(true);")
                 return
-
+            # A newer request always cancels a build still running, even when its map is already saved
             self._loading_token += 1
             token = self._loading_token
-            if self._web_ready:
+            if not force and key in _GRAPH_CACHE:
+                self._shown_key, self._building_key = key, None
+                self._deliver_payload(_GRAPH_CACHE[key])
+                return
+
+            self._building_key = key
+            if self._web_ready and not quiet:
                 self.web.eval("window.atlasSetLoading(true);")
 
             req_deck = self._deck_filter
             req_exam = self._exam_scope
-
-            def _op(c: Any) -> dict[str, Any]:
-                return build_atlas_from_col(c, deck_filter=req_deck, exam_scope=req_exam)
 
             def _on_success(payload: dict[str, Any]) -> None:
                 if token != self._loading_token:
                     return
                 self._deck_filter = payload.get("deck_filter", self._deck_filter)
                 self._exam_scope = payload.get("exam_scope", self._exam_scope)
-                _GRAPH_CACHE[_col_cache_key(self._mw, col, self._deck_filter, self._exam_scope)] = payload
-                _GRAPH_CACHE[key] = payload
+                # Saved under the collection state it was read from, so later changes are still noticed
+                shown = key[:5] + (self._deck_filter, self._exam_scope)
+                _cache_store(key, payload)
+                _cache_store(shown, payload)
+                self._shown_key, self._building_key = shown, None
                 self._deliver_payload(payload)
 
             def _on_failure(err: Exception) -> None:
                 if token != self._loading_token:
                     return
-                if self._web_ready:
+                self._building_key = None
+                if not self._web_ready:
+                    self._pending_error = str(err)
+                elif not quiet:
                     self.web.eval(f"window.atlasShowError({json.dumps(str(err))});")
 
-            QueryOp(parent=self, op=_op, success=_on_success).failure(_on_failure).run_in_background()
+            def _on_read(rows: dict[str, Any]) -> None:
+                if token != self._loading_token:
+                    return
+
+                def _draw(_c: Any) -> dict[str, Any]:
+                    with _DRAWING:
+                        if token != self._loading_token:  # a newer request came in while this one waited
+                            return {}
+                        return build_graph(**rows, deck_filter=req_deck, exam_scope=req_exam)
+
+                # The slow part doesn't need the collection, so answers and decks don't have to wait for it
+                QueryOp(parent=self._mw, op=_draw, success=_on_success).failure(
+                    _on_failure
+                ).without_collection().run_in_background()
+
+            QueryOp(parent=self._mw, op=read_col, success=_on_read).failure(_on_failure).run_in_background()
 
         def _on_bridge_cmd(self, cmd: str) -> Any:
             if cmd == "atlas:ready":
                 self._web_ready = True
                 self._push_prefs()
+                self._push_deck()
                 if self._pending_payload is not None:
                     self._deliver_payload(self._pending_payload)
+                elif self._pending_error:
+                    self._js(f"window.atlasShowError({json.dumps(self._pending_error)});")
             elif cmd.startswith("atlas:filter:"):
                 raw = cmd.split(":", 2)[2]
                 try:
@@ -980,48 +1126,37 @@ def create_atlas_window(mw: Any) -> Any:
                 query = cmd.split(":", 2)[2].strip()
                 if query:
                     aqt.dialogs.open("Browser", self._mw, search=(query,))
-            elif cmd.startswith("atlas:cram:"):
-                raw = cmd.split(":", 2)[2]
+            elif cmd.startswith("atlas:deck_start:"):
                 try:
-                    data = json.loads(raw)
+                    data = json.loads(cmd.split(":", 2)[2])
                 except Exception:
                     return
+                if isinstance(data, dict):
+                    self._start_deck(data)
+            elif cmd == "atlas:deck_end":
+                self._end_deck()
+            elif cmd == "atlas:deck_continue":
                 col = getattr(self._mw, "col", None)
-                query = str(data.get("query") or "").strip()
-                title = str(data.get("title") or "Study").strip()
-                limit = int(data.get("limit") or 50)
-                order = int(data.get("order") if data.get("order") is not None else DYN_SMALLINT)
-                if col is None or not query:
-                    return
+                status = deck_session.deck_status(col) if col is not None else None
+                if status and status["left"]:
+                    self._go_study(status["did"])
+                else:
+                    self._refresh_if_changed()
+            elif cmd.startswith("atlas:deck_counts:"):
                 try:
-                    dname, did, count = create_or_rebuild_cram_deck(col, title, query, limit=limit, order=order)
-                    if count > 0 and did:
-                        col.decks.select(did)
-                        self._mw.moveToState("overview")
-                        try:
-                            if self._mw.isMinimized():
-                                self._mw.showNormal()
-                            self._mw.raise_()
-                            self._mw.activateWindow()
-                        except Exception:
-                            pass
-                        msg = f"Ready: '{dname}' ({count} cards · temporary, won't affect schedule)"
-                    else:
-                        susp_cnt = 0
-                        try:
-                            susp_cnt = len(col.find_cards(f"({query}) is:suspended"))
-                        except Exception:
-                            susp_cnt = 0
-                        if susp_cnt > 0:
-                            msg = (
-                                f"All {susp_cnt} cards here are suspended — Anki Practice Decks only include active cards. "
-                                "Click Open Gaps to unsuspend first."
-                            )
-                        else:
-                            msg = "No active cards matched that Practice Deck."
-                except Exception as exc:
-                    msg = f"Could not create Practice Deck: {exc}"
-                self.web.eval(f"window.atlasToast({json.dumps(msg)});")
+                    data = json.loads(cmd.split(":", 2)[2])
+                except Exception:
+                    return
+                if getattr(self._mw, "col", None) is None:
+                    return
+                key, query = str(data.get("key") or ""), str(data.get("query") or "")
+
+                def _counts_done(counts: dict[str, Any]) -> None:
+                    self._js(f"window.atlasReceiveDeckCounts({json.dumps(key)}, {json.dumps(counts)});")
+
+                QueryOp(
+                    parent=self, op=lambda c: deck_session.deck_counts(c, query), success=_counts_done
+                ).failure(lambda _err: None).run_in_background()
             elif cmd.startswith("atlas:inspect_node:"):
                 raw = cmd.split(":", 2)[2]
                 try:
@@ -1132,6 +1267,8 @@ def create_atlas_window(mw: Any) -> Any:
                     allowed["palette"] = "colorblind" if bool(data["colorblind_mode"]) else "anki"
                 if "theme" in data and data["theme"] in _VALID_THEMES:
                     allowed["theme"] = data["theme"]
+                if "deck_mode" in data and data["deck_mode"] in deck_session.MODES:
+                    allowed["deck_mode"] = data["deck_mode"]
                 if "view_mode" in data and data["view_mode"] in ("grid", "2d", "3d"):
                     allowed["view_mode"] = data["view_mode"]
                 if "deck_filter" in data and isinstance(data["deck_filter"], str):
@@ -1153,7 +1290,11 @@ def create_atlas_window(mw: Any) -> Any:
             menu.addAction("Support / Donate (Ko-fi)…").triggered.connect(lambda _=False: openLink(DONATE_URL))
             menu.exec(QCursor.pos())
 
-        def closeEvent(self, event: Any) -> None:
+        def _put_away(self) -> None:
+            """Runs once, however the window closes. Esc goes through done() and never reaches closeEvent()."""
+            if self._closed:
+                return
+            self._closed = True
             _save_config(
                 self._mw,
                 {
@@ -1161,6 +1302,16 @@ def create_atlas_window(mw: Any) -> Any:
                     "window_height": int(self.height()),
                 },
             )
+            self._web_ready = False
+            gui_hooks.operation_did_execute.remove(self._on_operation)
+            self.web.cleanup()
+
+        def closeEvent(self, event: Any) -> None:
+            self._put_away()
             super().closeEvent(event)
+
+        def done(self, result: int) -> None:
+            self._put_away()
+            super().done(result)
 
     return AtlasWindow(mw)

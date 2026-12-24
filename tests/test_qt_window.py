@@ -37,9 +37,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from anki_atlas.graph import build_graph
+from anki_atlas.session import NothingToStudy, end_deck, start_deck
 from anki_atlas.window import (
     build_page_parts,
-    create_or_rebuild_cram_deck,
     inspect_node_in_col,
     search_collection_for_atlas,
 )
@@ -353,14 +353,19 @@ class TestQtWindow(unittest.TestCase):
             pHit.click();
             const pathCardOpen = Boolean(document.getElementById("pw-clear"));
             if (!pathCardOpen) return {{ err: "pathway card (pw-clear) missing after trace click" }};
-            const pwCramBtn = document.getElementById("pw-cram");
-            if (pwCramBtn) pwCramBtn.click();
+            const feedCounts = (counts) => {{
+                const asked = window.__pycmds.filter((c) => c.startsWith("atlas:deck_counts:")).pop();
+                window.atlasReceiveDeckCounts(JSON.parse(asked.slice("atlas:deck_counts:".length)).key, counts);
+            }};
+            feedCounts({{ due: [2, 0, 0, 0], new: [1, 0, 0, 0], later: [0, 0, 0, 0], buried: 0, held: 0 }});
+            const pathwayBtnText = document.getElementById("deck-go").textContent;
+            document.getElementById("deck-go").click();
             const pwBrowserBtn = document.getElementById("pw-browser");
             if (pwBrowserBtn) pwBrowserBtn.click();
             document.getElementById("pw-clear").click();
 
-            // Inspector actions on Vitamin D: adaptive practice button & all cards
-            document.getElementById("act-cram").click();
+            // Inspector actions on Vitamin D: Study / Practice button & all cards
+            document.getElementById("deck-go").click();
             document.getElementById("act-all").click();
 
             // Weak cards link on Parathyroid hormone
@@ -370,7 +375,7 @@ class TestQtWindow(unittest.TestCase):
             // Calm 2-button Inspector on 100%-suspended Osteomalacia (shows helpful suspended notice)
             window.atlasLocateNode({json.dumps(osteo_id)});
             const locatedTitle = document.getElementById("ins-title").textContent;
-            const leafBtnCount = document.querySelector("#ins-body .action-stack").querySelectorAll(".act-btn").length;
+            const leafBtnCount = document.querySelector("#ins-body .action-stack").querySelectorAll(".action-row > .split-btn-wrap, .action-row > .act-btn").length;
             const suspNoticeShown = document.getElementById("ins-body").textContent.includes("currently suspended");
             const hyIsQuietLink = Boolean(document.querySelector("#ins-body .ins-quick-links #act-hy"));
             document.getElementById("act-hy").click();
@@ -380,7 +385,7 @@ class TestQtWindow(unittest.TestCase):
             window.atlasLocateNode({json.dumps(l1_id)});
             const l1InsideActive = Boolean(document.getElementById("ins-tab-inside")?.classList.contains("active"));
             const l1SubtopicsLabel = document.getElementById("ins-tab-inside")?.textContent || "";
-            const folderBtnCount = document.querySelectorAll("#ins-body .action-stack .act-btn").length;
+            const folderBtnCount = document.querySelectorAll("#ins-body .action-stack .action-row > .split-btn-wrap, #ins-body .action-stack .action-row > .act-btn").length;
             const firstDrill = document.querySelector("#ins-body [data-drill]");
             if (!firstDrill) return {{ err: "drill-down row missing on L1 subject" }};
             firstDrill.click();
@@ -462,6 +467,7 @@ class TestQtWindow(unittest.TestCase):
                 hop2Active,
                 focusVisible,
                 pathCardOpen,
+                pathwayBtnText,
                 locatedTitle,
                 toastText,
                 pycmds: window.__pycmds,
@@ -530,7 +536,10 @@ class TestQtWindow(unittest.TestCase):
         self.assertEqual(res["toastText"], "Test toast message")
         self.assertNotEqual(res["l1Bg"], res["lightBg"])
         self.assertTrue(any(c.startswith("atlas:browser:") and "is:suspended" in c for c in res["pycmds"]))
-        self.assertTrue(any(c.startswith("atlas:cram:") for c in res["pycmds"]))
+        self.assertEqual(res["pathwayBtnText"], "Practice 3")
+        starts = [c for c in res["pycmds"] if c.startswith("atlas:deck_start:")]
+        self.assertEqual(len(starts), 2)  # the pathway, then the topic
+        self.assertTrue(all('"mode":"practice"' in c for c in starts))
         self.assertTrue(any(c == "atlas:refresh" for c in res["pycmds"]))
         self.assertTrue(any(c.startswith("atlas:filter:") and '"exam_scope":"step1"' in c for c in res["pycmds"]))
         self._view = view
@@ -572,67 +581,43 @@ class TestQtWindow(unittest.TestCase):
         self._async_view = view
 
 
-class TestCramDeck(unittest.TestCase):
+class TestPracticeDeck(unittest.TestCase):
     @unittest.skipUnless(HAS_ANKI, "Requires Anki's backend Python package")
-    def test_create_or_rebuild_non_rescheduling_cram_deck(self):
+    def test_practice_deck_leaves_cards_untouched(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as td:
-            db_path = os.path.join(td, "collection.anki2")
-            col = Collection(db_path)
+            col = Collection(os.path.join(td, "collection.anki2"))
             try:
                 model = col.models.by_name("Basic")
-                assert model is not None
                 n1 = col.new_note(model)
-                n1["Front"] = "Vitamin D calcitriol"
-                n1["Back"] = "Ca2+ absorption"
-                n1.tags = ["atlas_test_tag"]
+                n1["Front"], n1["Back"], n1.tags = "Vitamin D calcitriol", "Ca2+ absorption", ["atlas_test_tag"]
                 col.add_note(n1, col.decks.get_current_id())
-
-                n2 = col.new_note(model)
-                n2["Front"] = "Other topic"
-                n2["Back"] = "Other back"
-                col.add_note(n2, col.decks.get_current_id())
-
                 cid1 = n1.card_ids()[0]
-                before_card = col.get_card(cid1)
-                before_queue, before_ivl = before_card.queue, before_card.ivl
+                before = col.get_card(cid1)
+                decks_before = {d.id for d in col.decks.all_names_and_ids()}
 
-                # 1. Empty query must clean up any newly created deck and return 0
-                deck_name_0, did_0, count_0 = create_or_rebuild_cram_deck(
-                    col, "No Matches", "tag:nonexistent_atlas_xyz", limit=20
-                )
-                self.assertEqual(did_0, 0)
-                self.assertEqual(count_0, 0)
-                self.assertIsNone(col.decks.by_name(deck_name_0))
+                # 1. Nothing matches: says so and leaves no deck behind
+                with self.assertRaises(NothingToStudy):
+                    start_deck(col, "No Matches", "tag:nonexistent_atlas_xyz")
+                self.assertEqual({d.id for d in col.decks.all_names_and_ids()}, decks_before)
 
-                # 2. Valid query builds a strictly non-rescheduling Filtered Deck
-                deck_name, did, count = create_or_rebuild_cram_deck(
-                    col, "Vitamin D", "tag:atlas_test_tag", limit=25
-                )
-                self.assertGreater(did, 0)
-                self.assertGreater(count, 0)
-                deck_obj = col.decks.get(did)
-                self.assertIsNotNone(deck_obj)
-                self.assertEqual(deck_obj.get("dyn"), 1)
-                self.assertIs(deck_obj.get("resched", True), False)
-                self.assertEqual(col.decks.card_count(did, include_subdecks=False), count)
+                # 2. Practice builds a filtered deck that does not reschedule
+                first = start_deck(col, "Vitamin D", "tag:atlas_test_tag")
+                deck = col.decks.get(first.did)
+                self.assertEqual((deck["dyn"], deck["resched"], first.count), (1, False, 1))
 
-                # 3. Rebuild existing deck in-place without creating duplicate deck
-                deck_name_2, did_2, count_2 = create_or_rebuild_cram_deck(
-                    col, "Vitamin D", "tag:atlas_test_tag", limit=10
-                )
-                self.assertEqual(deck_name_2, deck_name)
-                self.assertEqual(did_2, did)
-                self.assertEqual(count_2, count)
+                # 3. Starting the same topic again never leaves two decks
+                again = start_deck(col, "Vitamin D", "tag:atlas_test_tag", limit=10)
+                self.assertEqual(again.count, 1)
+                self.assertEqual(len([d for d in col.decks.all() if d["dyn"]]), 1)
 
-                # 4. Empty the filtered deck & confirm original card tags / scheduling are completely untouched
-                col.sched.empty_filtered_deck(did)
-                after_card = col.get_card(cid1)
-                after_note = col.get_note(n1.id)
-                self.assertEqual(after_card.queue, before_queue)
-                self.assertEqual(after_card.ivl, before_ivl)
-                self.assertEqual(after_note.tags, ["atlas_test_tag"])
+                # 4. Ending it puts everything back
+                end_deck(col)
+                after = col.get_card(cid1)
+                self.assertEqual((after.did, after.queue, after.ivl), (before.did, before.queue, before.ivl))
+                self.assertEqual(col.get_note(n1.id).tags, ["atlas_test_tag"])
+                self.assertEqual({d.id for d in col.decks.all_names_and_ids()}, decks_before)
             finally:
                 col.close()
 

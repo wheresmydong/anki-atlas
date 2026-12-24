@@ -493,6 +493,7 @@ html, body {
   cursor: pointer;
   outline: none;
   max-width: 185px;
+  text-overflow: ellipsis;
   box-shadow: var(--shadow-sm);
   transition: border-color 0.12s, background-color 0.12s;
 }
@@ -597,6 +598,7 @@ html, body {
   font: inherit;
   font-size: 12px;
   outline: none;
+  text-overflow: ellipsis;
   transition: border-color 0.14s, width 0.16s, background-color 0.14s;
 }
 
@@ -1462,8 +1464,10 @@ html, body {
 .focus-banner {
   position: absolute;
   top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 256px;
+  right: 20px;
+  max-width: max-content;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1476,7 +1480,25 @@ html, body {
   font-weight: 600;
   z-index: 16;
   white-space: nowrap;
-  max-width: calc(100% - 40px);
+}
+
+.subject-dock.hidden ~ .focus-banner {
+  left: 110px;
+}
+
+.focus-banner:has(~ .inspector:not(.hidden)) {
+  right: 368px;
+}
+
+#focus-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.focus-banner .hop-pills,
+.focus-banner .focus-exit {
+  flex-shrink: 0;
 }
 
 .hop-pills {
@@ -1885,7 +1907,7 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Primary Action Row + Split Practice Button */
+/* Primary Action Row + Study / Practice button */
 .action-stack {
   display: flex;
   flex-direction: column;
@@ -1971,26 +1993,178 @@ html, body {
   color: var(--text);
 }
 
-.split-menu {
+.split-btn-wrap .primary.split-caret {
+  color: var(--bg);
+  border-left: 1px solid color-mix(in srgb, var(--bg) 28%, transparent);
+}
+
+.deck-row-anchor {
+  position: relative;
+}
+
+.deck-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 5px);
+  left: 0;
   right: 0;
-  width: 170px;
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: var(--shadow);
-  padding: 4px;
+  padding: 8px;
   z-index: 40;
 }
 
-.split-menu-hdr {
-  font-size: 10px;
+.deck-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: auto;
+}
+
+.deck-line {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  padding: 7px 6px 5px;
+}
+
+.deck-opt {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.deck-opt:hover {
+  background: var(--surface-muted);
+}
+
+.deck-opt span {
+  flex: 1;
+  min-width: 0;
+}
+
+.deck-opt small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.deck-opt b {
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.deck-opt.active b {
+  color: var(--text);
+}
+
+.opt-mark {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--text-soft);
+  border-radius: 50%;
+}
+
+.opt-mark.box {
+  border-radius: 4px;
+}
+
+.deck-opt.active .opt-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 2.5px var(--surface-elevated);
+}
+
+.deck-limit input {
+  width: 62px;
+  padding: 4px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.deck-start {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.deck-opt:focus-visible,
+.deck-limit input:focus,
+.act-btn:focus-visible,
+.deck-bar-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The one Atlas deck that is open in Anki */
+.deck-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px 14px;
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.deck-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deck-bar-btn {
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
   font-weight: 600;
-  color: var(--text-soft);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 4px 7px 3px;
+  cursor: pointer;
+}
+
+.deck-bar-btn:hover {
+  background: var(--surface-muted);
+}
+
+.wrap-name .subj-name {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.3;
+}
+
+#loading-retry {
+  display: none;
+}
+
+.loading-overlay.failed .spinner {
+  display: none;
+}
+
+.loading-overlay.failed #loading-retry {
+  display: block;
 }
 
 .ins-note-box {
@@ -2202,6 +2376,10 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.drill-row .neighbor-name {
+  white-space: normal;
 }
 
 .neighbor-meta {
@@ -2449,14 +2627,16 @@ html, body {
   .brand span {
     display: none;
   }
-  #search-input {
-    width: 148px;
-  }
+  #search-input,
   #search-input:focus {
-    width: 190px;
+    width: 128px;
   }
   .top-select {
     max-width: 142px;
+  }
+  #deck-select,
+  #btn-overlay-menu {
+    max-width: 106px;
   }
   .subject-dock {
     width: 208px;
@@ -2467,10 +2647,15 @@ html, body {
   .inspector {
     width: 316px;
   }
-  .grid-view.has-inspector {
+  .grid-view.has-inspector,
+  .focus-banner:has(~ .inspector:not(.hidden)) {
     right: 336px;
+  }
+  .subject-dock:not(.hidden) ~ .focus-banner {
+    left: 228px;
   }
   .hud-hint-text {
     display: none;
   }
 }
+

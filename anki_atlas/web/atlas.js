@@ -53,11 +53,11 @@
   const elToast = document.getElementById("atlas-toast");
   const elLoading = document.getElementById("loading-overlay");
   const elLoadingText = document.getElementById("loading-text");
+  const elLoadingRetry = document.getElementById("loading-retry");
+  const elDeckBar = document.getElementById("deck-bar");
+  const elStage = canvas.parentElement;
 
   const FOV = 780;
-  const DYN_SMALLINT = 2;
-  const DYN_LAPSES = 4;
-  const DYN_DUEPRIORITY = 8;
 
   const state = {
     graph: null,
@@ -93,11 +93,19 @@
     searchHighlightIds: null,
     searchTimer: null,
     searchToken: 0,
+    panelOpenedTs: 0,
     searchActiveIdx: -1,
     lastRemoteSearch: null,
     nodeDetailsCache: new Map(),
     nodeDetailsPending: new Set(),
     dockOpen: true,
+
+    // Study / Practice
+    deckMode: "practice",      // "study" | "practice" (remembered)
+    deckTarget: null,          // topic or pathway the button acts on
+    deckMenu: null,            // choices for that target; blank again for the next one
+    deckCounts: new Map(),     // query -> numbers from Anki
+    openDeck: null,            // the one Atlas deck currently in Anki
 
     sceneNodes: [],
     sceneEdges: [],
@@ -163,6 +171,7 @@
           view_mode: state.viewMode,
           theme: state.theme,
           palette: state.palette,
+          deck_mode: state.deckMode,
         })
     );
   }
@@ -664,7 +673,11 @@
     uiTipTimer = setTimeout(() => {
       if (!uiTipAnchor || !document.body.contains(uiTipAnchor)) return;
       elUiTip.textContent = text;
-      positionPopover(elUiTip, uiTipAnchor.getBoundingClientRect());
+      const box = uiTipAnchor.getBoundingClientRect();
+      const menu = uiTipAnchor.closest("#deck-menu"); // beside the menu, so it never hides the next choice
+      elUiTip.classList.remove("hidden");
+      if (menu) positionPopover(elUiTip, box, menu.getBoundingClientRect().left - elUiTip.offsetWidth - 8, box.top);
+      else positionPopover(elUiTip, box);
     }, 220);
   });
 
@@ -686,11 +699,7 @@
       state.overlayMenuOpen = false;
       elOverlayPanel?.classList.add("hidden");
     }
-    const sizeMenu = document.getElementById("practice-size-menu");
-    const splitWrap = document.getElementById("practice-split-wrap");
-    if (sizeMenu && !sizeMenu.classList.contains("hidden") && splitWrap && !splitWrap.contains(e.target)) {
-      sizeMenu.classList.add("hidden");
-    }
+    closeDeckMenuOnOutside(e.target);
     if (elSearchResults && !elSearchResults.classList.contains("hidden") && !elSearch.contains(e.target) && !elSearchResults.contains(e.target)) {
       elSearchResults.classList.add("hidden");
       state.searchActiveIdx = -1;
@@ -1048,6 +1057,26 @@
     return nodeMatchesSpotlight(node);
   }
 
+  function gridMatches(node, memo) {
+    if (memo.has(node.id)) return memo.get(node.id);
+    let inside = 0;
+    let topics = 0; // the smallest topics only, so a group and its topic are not counted twice
+    for (const id of node.children || []) {
+      const ch = state.nodesById.get(id);
+      if (!ch) continue;
+      const got = gridMatches(ch, memo);
+      inside += got.inside + (got.self ? 1 : 0);
+      topics += (ch.children || []).length ? got.topics : got.self ? 1 : 0;
+    }
+    const out = { self: nodeMatchesFilter(node), inside, topics };
+    memo.set(node.id, out);
+    return out;
+  }
+
+  function stateFilterLabel() {
+    return { mature: "mastered", progress: "in progress", new: "new", suspended: "suspended" }[state.stateFilter] || "";
+  }
+
   function hasAnyActiveFilter() {
     return (
       state.spotlight !== "all" ||
@@ -1215,16 +1244,15 @@
             const parent = (node.path || [])[0] || "";
             const active = state.selectedNodeId === node.id;
             return `
-              <div class="subj-row ${active ? "active" : ""}">
+              <div class="subj-row wrap-name ${active ? "active" : ""}">
                 <button class="subj-item" data-jump="${escHtml(node.id)}" data-tip="${escHtml(node.label)} (${escHtml(parent)}) — ${fmtPct(node.learned_pct)} learned, ${node.suspended} suspended. Click to open in Atlas.">
                   <span class="subj-left" style="flex-direction:column;align-items:flex-start;gap:1px;">
                     <span style="display:flex;align-items:center;gap:6px;width:100%;">
                       <i class="lg-dot" style="background:${col}"></i>
                       <span class="subj-name">${escHtml(node.label)}</span>
                     </span>
-                    <span class="subj-sub" style="padding-left:15px">${escHtml(parent)}</span>
+                    <span class="subj-sub" style="padding-left:15px">${escHtml([parent, metric].filter(Boolean).join(" · "))}</span>
                   </span>
-                  <span class="subj-pct">${escHtml(metric)}</span>
                 </button>
                 <button class="dock-mini-btn" data-browser="${escHtml(query)}" data-tip="Open these exact cards directly in Anki Browser.">&#8599;</button>
               </div>
@@ -1328,6 +1356,17 @@
 
     const p = getPaletteSpec();
     const filterActive = hasAnyActiveFilter();
+    const matchMemo = new Map();
+    const isFaded = (n) => {
+      if (!filterActive) return false;
+      const got = gridMatches(n, matchMemo);
+      return !got.self && got.inside === 0;
+    };
+    const badgeFor = (n) => {
+      if (!state.stateFilter) return gridBadgeInfo(n);
+      const { topics } = gridMatches(n, matchMemo);
+      return topics > 0 ? { text: `${topics} ${stateFilterLabel()} ${plural(topics, "topic")}`, cls: "pill-recent" } : null;
+    };
     const searchHits = state.searchHighlightIds;
     const rootId = state.gridRootId || state.isolatedRootId || null;
     const rootNode = rootId && state.nodesById.has(rootId) ? state.nodesById.get(rootId) : null;
@@ -1366,8 +1405,8 @@
         const wYng = (n.young / tot) * 100;
         const wNew = (n.new / tot) * 100;
         const wSusp = (n.suspended / tot) * 100;
-        const badge = gridBadgeInfo(n);
-        const dimCard = filterActive && !nodeMatchesFilter(n);
+        const badge = badgeFor(n);
+        const dimCard = isFaded(n);
         const hitCard = searchHits && searchHits.has(n.id);
         const ovHitCard = hasActiveOverlays() && getOverlayCount(n.id) > 0;
         const activeCard = state.selectedNodeId === n.id;
@@ -1377,7 +1416,7 @@
         for (const ch of children) {
           const ts = nodeTileStyle(ch, p);
           const grow = Math.max(1, Math.round(Math.sqrt(ch.total || 1)));
-          const dimTile = filterActive && !nodeMatchesFilter(ch);
+          const dimTile = !dimCard && isFaded(ch);
           const hitTile = searchHits && searchHits.has(ch.id);
           const ovHit = hasActiveOverlays() && getOverlayCount(ch.id) > 0;
           const weakDot = state.spotlight === "weak" && nodeHasWeak(ch);
@@ -1426,8 +1465,8 @@
       for (const ch of children) {
         const ts = nodeTileStyle(ch, p);
         const basis = Math.max(158, Math.min(340, 134 + Math.round(Math.sqrt(ch.total || 1) * 7.5)));
-        const badge = gridBadgeInfo(ch);
-        const dimTile = filterActive && !nodeMatchesFilter(ch);
+        const badge = badgeFor(ch);
+        const dimTile = isFaded(ch);
         const hitTile = searchHits && searchHits.has(ch.id);
         const ovHit = hasActiveOverlays() && getOverlayCount(ch.id) > 0;
         const activeTile = state.selectedNodeId === ch.id;
@@ -1483,6 +1522,7 @@
           buildScene();
         }
         if (tid) {
+          leavePathway();
           state.selectedNodeId = tid;
           state.selectedEdgeId = null;
           state.pathPickerOpen = false;
@@ -1653,8 +1693,7 @@
     const spanW = Math.max(220, maxX - minX);
     const spanH = Math.max(220, maxY - minY);
 
-    const dockPad = state.dockOpen ? 248 : 24;
-    const insPad = !elInspector.classList.contains("hidden") ? 360 : 24;
+    const { left: dockPad, right: insPad } = panelPads(24);
     const usableW = Math.max(260, state.width - dockPad - insPad);
     const usableH = Math.max(240, state.height - 86);
     const distW = ((spanW * 0.52) * FOV) / (usableW * 0.44);
@@ -1681,9 +1720,16 @@
     }
   }
 
+  function leavePathway() {
+    if (!state.pathway) return;
+    state.pathway = null;
+    updateChrome();
+  }
+
   function flyToNode(nodeId) {
     const node = state.nodesById.get(nodeId);
     if (!node) return;
+    leavePathway();
     if (state.focusNodeId && !state.sceneById.has(nodeId)) {
       state.focusNodeId = null;
       buildScene();
@@ -1704,7 +1750,7 @@
     } else {
       state.gridRootId = null;
     }
-    renderInspector();
+    keepMapStill(renderInspector);
     renderDock();
     if (state.viewMode === "grid") {
       renderGridView();
@@ -1763,6 +1809,11 @@
     buildScene();
     renderInspector();
     if (state.viewMode !== "grid") fitCamera(false);
+  }
+
+  function isInside(id, rootId) {
+    for (let n = state.nodesById.get(id); n; n = state.nodesById.get(n.parent_id)) if (n.id === rootId) return true;
+    return false;
   }
 
   function clearFocusAll() {
@@ -1849,8 +1900,7 @@
         minY = Math.min(minY, it.y - 60); maxY = Math.max(maxY, it.y + 60);
         minZ = Math.min(minZ, it.z - 60); maxZ = Math.max(maxZ, it.z + 60);
       }
-      const dockPad = state.dockOpen ? 248 : 24;
-      const insPad = 360;
+      const { left: dockPad, right: insPad } = panelPads(24);
       const usableW = Math.max(260, state.width - dockPad - insPad);
       const usableH = Math.max(240, state.height - 86);
       const distW = ((Math.max(240, maxX - minX) * 0.55) * FOV) / (usableW * 0.44);
@@ -1869,9 +1919,38 @@
   }
 
   // --- Calm 2D / 3D Canvas Renderer (Cluster Rings + Local-First Bridges + Bridge Count Pills) ---
+  function panelPads(closed) {
+    return {
+      left: state.dockOpen ? elSubjectDock.offsetLeft + elSubjectDock.offsetWidth : closed,
+      right: !elInspector.classList.contains("hidden") ? state.width - elInspector.offsetLeft : closed,
+    };
+  }
+
+  // Opening or closing a side panel moves the free area's center. Shift the camera by the same amount so the
+  // map stays put under the pointer, and glide only if the chosen dot would end up behind the panel.
+  function keepMapStill(change, dotId) {
+    const before = getScreenCenter().cx;
+    change();
+    if (state.viewMode === "grid") return;
+    const dot = dotId ? state.sceneById.get(dotId) : null;
+    const slide = (cam, px) => {
+      const world = (px * ((dot && dot.camZ) || cam.dist)) / FOV; // dots nearer than the center move more
+      return { ...cam, tx: cam.tx + world * Math.cos(cam.yaw), tz: cam.tz - world * Math.sin(cam.yaw) };
+    };
+    const moved = getScreenCenter().cx - before;
+    if (moved) {
+      state.cam = slide(state.cam, moved);
+      if (state.targetCam) state.targetCam = slide(state.targetCam, moved);
+    }
+    if (dot && !elInspector.classList.contains("hidden") && !state.targetCam) {
+      const hiddenBy = dot.sx - (elInspector.offsetLeft - 48);
+      if (hiddenBy > 0) state.targetCam = slide(state.cam, hiddenBy);
+    }
+    requestDraw();
+  }
+
   function getScreenCenter() {
-    const leftPad = state.dockOpen ? 248 : 12;
-    const rightPad = !elInspector.classList.contains("hidden") ? 360 : 12;
+    const { left: leftPad, right: rightPad } = panelPads(12);
     return {
       cx: leftPad + (state.width - leftPad - rightPad) / 2,
       cy: state.height / 2,
@@ -2192,8 +2271,9 @@
   function drawBridgePills(p, bridges, placedBoxes) {
     if (!bridges.length) return;
     bridges.sort((a, b) => b.priority - a.priority);
-    const minX = (state.dockOpen ? 256 : 16) + 34;
-    const maxX = state.width - (!elInspector.classList.contains("hidden") ? 368 : 16) - 34;
+    const pads = panelPads(8);
+    const minX = pads.left + 42;
+    const maxX = state.width - pads.right - 42;
     const minY = 26;
     const maxY = state.height - 26;
     if (maxX <= minX) return;
@@ -2464,15 +2544,20 @@
 
   // --- Hit Testing ---
   function hitNodeScreen(sx, sy) {
-    const vis = state.sceneNodes.filter((it) => it.visible);
-    vis.sort((a, b) => a.camZ - b.camZ);
-    for (const item of vis) {
+    let best = null;
+    let bestD = Infinity;
+    for (const item of state.sceneNodes) {
+      if (!item.visible) continue;
       const r = Math.max(6, (item.drawR || 4) + 5);
-      const dx = sx - item.sx;
-      const dy = sy - item.sy;
-      if (dx * dx + dy * dy <= r * r) return item;
+      const d = Math.hypot(sx - item.sx, sy - item.sy);
+      if (d > r) continue;
+      // The closest center wins; when two are practically on top of each other, the one in front
+      if (d < bestD - 0.75 || (d < bestD + 0.75 && best && item.camZ < best.camZ)) {
+        best = item;
+        bestD = d;
+      }
     }
-    return null;
+    return best;
   }
 
   function distToQuadBezier(px, py, ax, ay, cx, cy, bx, by) {
@@ -2508,7 +2593,9 @@
   }
 
   // --- Inspector ---
+
   function renderInspector() {
+    const wasHidden = elInspector.classList.contains("hidden");
     let nextKey = null;
     if (state.pathway) {
       nextKey = `pw:${state.pathway.fromId}->${state.pathway.toId}`;
@@ -2534,7 +2621,254 @@
     if (elGridView) {
       elGridView.classList.toggle("has-inspector", !elInspector.classList.contains("hidden"));
     }
+    if (wasHidden && !elInspector.classList.contains("hidden")) state.panelOpenedTs = Date.now();
   }
+
+  // --- Study / Practice (one button, one small menu) ---
+  const DECK_WORDS = {
+    study: { name: "Study", line: "Real reviews. Your answers count and set each card's next due date." },
+    practice: { name: "Practice", line: "Extra practice. Your answers don't change any due dates." },
+  };
+
+  function deckSum(kinds, slots) {
+    const c = state.deckCounts.get(state.deckTarget?.query);
+    if (!c) return 0;
+    let n = 0;
+    for (const k of kinds) for (const i of slots) n += (c[k] || [])[i] || 0;
+    return n;
+  }
+
+  function deckScopeCount(scope) {
+    const m = state.deckMenu;
+    const kinds = scope === "all" ? ["due", "new", "later"] : [scope];
+    return deckSum(kinds, m.hy ? (m.susp ? [1, 3] : [1]) : m.susp ? [0, 2] : [0]);
+  }
+
+  function deckTotal() {
+    const t = state.deckTarget;
+    const m = state.deckMenu;
+    if (!t || !m) return 0;
+    const n = state.deckCounts.has(t.query) ? deckScopeCount(m.scope) : t.guess;
+    const lim = parseInt(m.limit, 10);
+    return lim > 0 ? Math.min(lim, n) : n;
+  }
+
+  function setDeckTarget(target) {
+    state.deckTarget = target;
+    if (!state.deckMenu || state.deckMenu.key !== target.key) {
+      state.deckMenu = { key: target.key, open: false, scope: target.scope || "all", susp: Boolean(target.allSuspended), suspSet: false, hy: false, limit: "" };
+    }
+    if (state.deckCounts.has(target.query)) tickSuspendedIfOnlyChoice();
+    else sendCmd("atlas:deck_counts:" + JSON.stringify({ key: target.query, query: target.query }));
+  }
+
+  function tickSuspendedIfOnlyChoice() {
+    const m = state.deckMenu;
+    const every = ["due", "new", "later"];
+    const c = state.deckCounts.get(state.deckTarget?.query);
+    if (m && c && !m.suspSet && !c.buried && !c.held && deckSum(every, [0]) === 0 && deckSum(every, [2]) > 0) m.susp = true;
+  }
+
+  function deckButtonHtml(second) {
+    return `
+      <div class="action-row deck-row-anchor">
+        <div class="split-btn-wrap" id="deck-split">
+          <button class="act-btn primary split-main" id="deck-go"></button>
+          <button class="act-btn primary split-caret" id="deck-caret" aria-haspopup="true" aria-expanded="false" aria-label="Study and Practice choices" data-tip="Choose Study or Practice, which cards, and how many.">&#9662;</button>
+        </div>
+        ${second}
+        <div class="deck-menu hidden" id="deck-menu" role="dialog" aria-label="Study and Practice choices">
+          <div class="segmented deck-modes" role="radiogroup" aria-label="Do answers count?">
+            <button type="button" class="seg-btn" role="radio" data-deck-mode="study" data-tip="${escHtml(DECK_WORDS.study.line)}">Study</button>
+            <button type="button" class="seg-btn" role="radio" data-deck-mode="practice" data-tip="${escHtml(DECK_WORDS.practice.line)}">Practice</button>
+          </div>
+          <div class="deck-line" id="deck-line"></div>
+          <div role="radiogroup" aria-label="Which cards">
+            <button type="button" class="deck-opt" role="radio" data-deck-scope="all" data-tip="All of these cards, with due cards first."><i class="opt-mark"></i><span>${escHtml(state.deckTarget.allWord || "All cards")}</span><b></b></button>
+            <button type="button" class="deck-opt" role="radio" data-deck-scope="due" data-tip="Only cards that are due today or overdue."><i class="opt-mark"></i><span>Due only</span><b></b></button>
+            <button type="button" class="deck-opt" role="radio" data-deck-scope="new" data-tip="Only cards you have never studied."><i class="opt-mark"></i><span>New only</span><b></b></button>
+          </div>
+          <div class="menu-divider"></div>
+          <button type="button" class="deck-opt" role="checkbox" data-deck-check="hy" data-tip="Only cards tagged high yield."><i class="opt-mark box"></i><span>High yield only</span><b></b></button>
+          <button type="button" class="deck-opt" role="checkbox" data-deck-check="susp" data-tip="Borrow this topic's suspended cards for this deck."><i class="opt-mark box"></i><span>Include suspended<small id="deck-susp-note"></small></span><b></b></button>
+          <label class="deck-opt deck-limit" data-tip="Low on energy? Type a number to do only that many. Leave it empty for all of them."><span>How many</span><input id="deck-limit" type="text" inputmode="numeric" maxlength="4" placeholder="All" autocomplete="off" /></label>
+          <div class="deck-line hidden" id="deck-left-out"></div>
+          <button type="button" class="act-btn primary deck-start" id="deck-start"></button>
+        </div>
+      </div>`;
+  }
+
+  function syncDeckUi() {
+    const menu = document.getElementById("deck-menu");
+    const m = state.deckMenu;
+    if (!menu || !m) return;
+    const words = DECK_WORDS[state.deckMode];
+    const n = deckTotal();
+    const go = document.getElementById("deck-go");
+    const start = document.getElementById("deck-start");
+    const caret = document.getElementById("deck-caret");
+    go.textContent = `${words.name} ${n.toLocaleString()}`;
+    go.setAttribute("data-tip", `${words.name}: ${words.line}`);
+    start.textContent = n ? `${words.name} ${n.toLocaleString()} ${plural(n, "card")}` : "No cards to use";
+    start.disabled = n === 0;
+    menu.classList.toggle("hidden", !m.open);
+    caret.setAttribute("aria-expanded", String(m.open));
+    document.getElementById("deck-line").textContent = words.line;
+
+    const mark = (el, on) => {
+      el.classList.toggle("active", on);
+      el.setAttribute("aria-checked", String(on));
+    };
+    for (const el of menu.querySelectorAll("[data-deck-mode]")) mark(el, el.dataset.deckMode === state.deckMode);
+    for (const el of menu.querySelectorAll("[data-deck-scope]")) {
+      mark(el, el.dataset.deckScope === m.scope);
+      el.querySelector("b").textContent = deckScopeCount(el.dataset.deckScope).toLocaleString();
+    }
+    const every = ["due", "new", "later"];
+    const kinds = m.scope === "all" ? every : [m.scope];
+    const hy = menu.querySelector('[data-deck-check="hy"]');
+    hy.classList.toggle("hidden", deckSum(every, [1, 3]) === 0);
+    mark(hy, m.hy);
+    hy.querySelector("b").textContent = deckSum(kinds, m.susp ? [1, 3] : [1]).toLocaleString();
+    const susp = menu.querySelector('[data-deck-check="susp"]');
+    susp.classList.toggle("hidden", deckSum(every, [2]) === 0);
+    mark(susp, m.susp);
+    susp.querySelector("b").textContent = deckSum(kinds, m.hy ? [3] : [2]).toLocaleString();
+    document.getElementById("deck-susp-note").textContent =
+      state.deckMode === "study" ? "Ones you answer stay active. The rest get suspended again." : "They all get suspended again afterwards.";
+
+    const note = document.getElementById("deck-all-susp");
+    if (note) {
+      const after = state.deckMode === "study"
+        ? "Study borrows them: ones you answer stay active, the rest get suspended again."
+        : "Practice borrows them, then suspends them all again.";
+      note.textContent = `All ${note.dataset.count} cards here are currently suspended. ${after}`;
+    }
+
+    const c = state.deckCounts.get(state.deckTarget.query) || {};
+    const out = [];
+    if (c.buried) out.push(`${c.buried} buried until tomorrow`);
+    if (c.held) out.push(`${c.held} in another filtered deck`);
+    const left = document.getElementById("deck-left-out");
+    left.classList.toggle("hidden", out.length === 0);
+    left.textContent = out.length ? `Not included: ${out.join(", ")}.` : "";
+  }
+
+  function setDeckMenuOpen(open) {
+    if (!state.deckMenu) return;
+    state.deckMenu.open = open;
+    syncDeckUi();
+    if (open) document.getElementById("deck-menu")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function closeDeckMenuOnOutside(target) {
+    if (!state.deckMenu?.open) return;
+    const menu = document.getElementById("deck-menu");
+    const split = document.getElementById("deck-split");
+    if (menu && !menu.contains(target) && !(split && split.contains(target))) setDeckMenuOpen(false);
+  }
+
+  // The second click of a double click must not send the same deck command again: Anki would end up on a blank page.
+  let lastDeckCmd = "";
+  let lastDeckAt = 0;
+  function sendDeckCmd(cmd) {
+    const now = performance.now();
+    if (cmd === lastDeckCmd && now - lastDeckAt < 1000) return;
+    lastDeckCmd = cmd;
+    lastDeckAt = now;
+    sendCmd(cmd);
+  }
+
+  function startDeck() {
+    const t = state.deckTarget;
+    const m = state.deckMenu;
+    if (!t || !m) return;
+    if (deckTotal() === 0) {
+      setDeckMenuOpen(true);
+      return;
+    }
+    hideUiTip();
+    setDeckMenuOpen(false);
+    sendDeckCmd(
+      "atlas:deck_start:" +
+        JSON.stringify({
+          title: t.title,
+          query: t.query,
+          node_id: t.nodeId || "",
+          mode: state.deckMode,
+          scope: m.scope,
+          suspended: m.susp,
+          high_yield: m.hy,
+          limit: parseInt(m.limit, 10) || 0,
+        })
+    );
+  }
+
+  function wireDeckButton() {
+    const menu = elInsBody.querySelector("#deck-menu");
+    const m = state.deckMenu;
+    if (!menu || !m) return;
+    const limit = menu.querySelector("#deck-limit");
+    limit.value = m.limit;
+    elInsBody.querySelector("#deck-go").addEventListener("click", startDeck);
+    elInsBody.querySelector("#deck-start").addEventListener("click", startDeck);
+    elInsBody.querySelector("#deck-caret").addEventListener("click", () => setDeckMenuOpen(!state.deckMenu.open));
+    menu.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-deck-mode], [data-deck-scope], [data-deck-check]");
+      if (!el) return;
+      const { deckMode, deckScope, deckCheck } = el.dataset;
+      if (deckMode && deckMode !== state.deckMode) {
+        state.deckMode = deckMode;
+        savePrefs();
+      }
+      if (deckScope) state.deckMenu.scope = deckScope;
+      if (deckCheck) state.deckMenu[deckCheck] = !state.deckMenu[deckCheck];
+      if (deckCheck === "susp") state.deckMenu.suspSet = true;
+      syncDeckUi();
+    });
+    limit.addEventListener("input", () => {
+      const clean = limit.value.replace(/\D/g, "").replace(/^0+/, "");
+      if (clean !== limit.value) limit.value = clean;
+      state.deckMenu.limit = clean;
+      syncDeckUi();
+    });
+    limit.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        startDeck();
+      }
+    });
+    syncDeckUi();
+  }
+
+  function renderDeckBar() {
+    const d = state.openDeck;
+    const wasHidden = elDeckBar.classList.contains("hidden");
+    elDeckBar.classList.toggle("hidden", !d);
+    if (d) {
+      elDeckBar.innerHTML = `
+        <span class="deck-bar-text"><b>${escHtml(DECK_WORDS[d.mode]?.name || "Practice")}</b> ${escHtml(d.title)} &middot; ${d.left.toLocaleString()} left</span>
+        <button type="button" class="deck-bar-btn" id="deck-continue" data-tip="Go back to this deck in Anki.">Continue</button>
+        <button type="button" class="deck-bar-btn" id="deck-end" data-tip="Put the cards back in their own decks. Suspended cards you borrowed ${d.mode === "study" ? "and didn't answer " : ""}get suspended again.">End</button>`;
+      elDeckBar.querySelector("#deck-continue").addEventListener("click", () => sendDeckCmd("atlas:deck_continue"));
+      elDeckBar.querySelector("#deck-end").addEventListener("click", () => sendDeckCmd("atlas:deck_end"));
+    }
+    if (wasHidden !== elDeckBar.classList.contains("hidden")) handleResize();
+  }
+
+  window.atlasSetDeck = function (deck) {
+    state.openDeck = deck && deck.left > 0 ? deck : null;
+    renderDeckBar();
+  };
+
+  window.atlasReceiveDeckCounts = function (key, counts) {
+    if (!key || !counts) return;
+    state.deckCounts.set(key, counts);
+    if (state.deckTarget && state.deckTarget.query === key) {
+      tickSuspendedIfOnlyChoice();
+      syncDeckUi();
+    }
+  };
 
   function renderPathwayInspector() {
     const pw = state.pathway;
@@ -2547,6 +2881,13 @@
 
     const hops = Math.max(0, pw.steps.length - 1);
     const pathQuery = pw.steps.map((s) => `(${s.node.queries.all})`).join(" OR ");
+    setDeckTarget({
+      key: `path|${pw.fromId}|${pw.toId}`,
+      query: pathQuery,
+      title: `${a.label} to ${b.label}`,
+      nodeId: a.id,
+      guess: 0,
+    });
 
     let html = `
       <div class="headline-row">
@@ -2554,10 +2895,7 @@
         <span class="headline-sub">${pw.steps.length} connected topics</span>
       </div>
       <div class="action-stack">
-        <div class="action-row">
-          <button class="act-btn primary" id="pw-cram" data-tip="Build a temporary, non-rescheduling Practice Deck (up to 60 active cards) covering every topic along this pathway.">Practice Pathway</button>
-          <button class="act-btn" id="pw-browser" data-tip="Open all cards across every topic in this pathway in Anki Browser.">Open in Browser</button>
-        </div>
+        ${deckButtonHtml(`<button class="act-btn" id="pw-browser" data-tip="Open all cards across every topic in this pathway in Anki Browser.">Open in Browser</button>`)}
         <button class="act-btn" id="pw-clear">Clear Pathway (Esc)</button>
       </div>
       <div class="section-hdr">Step-by-Step Chain</div>
@@ -2592,17 +2930,7 @@
 
     elInsBody.querySelector("#pw-clear")?.addEventListener("click", clearFocusAll);
     elInsBody.querySelector("#pw-browser")?.addEventListener("click", () => sendCmd("atlas:browser:" + pathQuery));
-    elInsBody.querySelector("#pw-cram")?.addEventListener("click", () => {
-      sendCmd(
-        "atlas:cram:" +
-          JSON.stringify({
-            title: `${a.label} to ${b.label}`,
-            query: pathQuery,
-            limit: 60,
-            order: DYN_SMALLINT,
-          })
-      );
-    });
+    wireDeckButton();
     for (const btn of elInsBody.querySelectorAll("[data-jump]")) {
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-jump");
@@ -2671,6 +2999,7 @@
 
     const cachedDetails = state.nodeDetailsCache.get(node.id) || null;
     if (!cachedDetails && !state.nodeDetailsPending.has(node.id)) {
+      state.nodeDetailsPending.clear(); // Anki only answers the newest request
       state.nodeDetailsPending.add(node.id);
       sendCmd(
         "atlas:inspect_node:" +
@@ -2690,107 +3019,55 @@
     const wCount = node.weak_cards || 0;
     const dueCount = node.due_cards || 0;
 
-    // Adaptive Practice Deck config: adapts to Due / Weak / Tag Highlight filters cleanly
+    // The deck button follows the active filter: due cards, weak cards, or highlighted tags of this topic
     const nonSuspCards = Math.max(0, (node.total || 0) - (node.suspended || 0));
-    let practiceCount = nonSuspCards;
-    let practiceOrder = DYN_SMALLINT;
-    let practiceModeLabel = "least-solid first";
-    let practiceQuery = node.queries.all;
-    let practiceTitle = node.label;
-    let practicePrefix = "Practice";
-
-    if (state.spotlight === "due" && dueCount > 0) {
-      practiceCount = dueCount;
-      practiceOrder = DYN_DUEPRIORITY;
-      practiceModeLabel = "most overdue first";
-      practiceQuery = node.queries.due || `${node.queries.all} is:due`;
-      practiceTitle = `${node.label} (Due)`;
-      if (hasActiveOverlays() && ovCnt > 0) {
-        practiceQuery = getActiveOverlayQuery(practiceQuery);
-        practiceTitle = `${node.label} (${getActiveOverlayLabel()} Due)`;
-      }
-      practicePrefix = "Practice Due";
-    } else if (state.spotlight === "weak" && wCount > 0) {
-      practiceCount = wCount;
-      practiceOrder = DYN_LAPSES;
-      practiceModeLabel = "most lapsed first";
-      practiceQuery = node.queries.weak;
-      practiceTitle = `${node.label} (Weak)`;
-      if (hasActiveOverlays() && ovCnt > 0) {
-        practiceQuery = getActiveOverlayQuery(practiceQuery);
-        practiceTitle = `${node.label} (${getActiveOverlayLabel()} Weak)`;
-      }
-      practicePrefix = "Practice Weak";
-    } else if (hasActiveOverlays() && ovCnt > 0) {
-      practiceCount = Math.min(nonSuspCards, ovCnt);
-      practiceQuery = getActiveOverlayQuery(node.queries.all);
-      practiceTitle = `${node.label} (${getActiveOverlayLabel()})`;
+    const parentLabel = (node.path || []).slice(-2, -1)[0] || "";
+    let deckQuery = node.queries.all;
+    let deckTitle = parentLabel ? `${node.label} (${parentLabel})` : node.label;
+    const allSuspended = nonSuspCards === 0 && node.suspended > 0;
+    let deckGuess = allSuspended ? node.suspended : nonSuspCards;
+    const wantDue = state.spotlight === "due" && dueCount > 0;
+    if (state.spotlight === "weak" && wCount > 0) {
+      deckQuery = node.queries.weak;
+      deckTitle += ", weak";
+      deckGuess = wCount;
     }
-
-    const defaultLimit = practiceCount <= 100 ? Math.max(1, practiceCount) : 50;
-    const practiceTip =
-      practiceCount === 0
-        ? "All cards in this topic are suspended. Anki Practice Decks only pull active cards — click Open Gaps to unsuspend first."
-        : `Creates a temporary, non-rescheduling Filtered Deck in Anki (won't change your FSRS/Anki due dates). Ordered ${practiceModeLabel}.`;
-
-    const primaryBtn =
-      state.spotlight === "due" && dueCount > 0
-        ? `<button class="act-btn primary" id="act-due" data-tip="Open the ${dueCount.toLocaleString()} cards due today under this topic in Anki Browser.">Open Due (${dueCount.toLocaleString()})</button>`
-        : node.suspended > 0
-        ? `<button class="act-btn primary" id="act-susp" data-tip="Open the ${node.suspended.toLocaleString()} suspended cards under this topic in Anki Browser so you can review or unsuspend them.">Open Gaps (${node.suspended.toLocaleString()})</button>`
-        : `<button class="act-btn primary" id="act-all" data-tip="Open all ${node.total.toLocaleString()} cards under this topic in Anki Browser.">Open Cards (${node.total.toLocaleString()})</button>`;
-
-    let practiceBtnHtml = "";
-    if (practiceCount === 0) {
-      practiceBtnHtml = `<button class="act-btn" id="act-cram" data-tip="${escHtml(practiceTip)}">Practice (0 active)</button>`;
-    } else if (practiceCount <= 100) {
-      const btnText = practicePrefix === "Practice"
-        ? `Practice ${practiceCount} ${plural(practiceCount, "Card")}`
-        : `${practicePrefix} (${practiceCount})`;
-      practiceBtnHtml = `<button class="act-btn" id="act-cram" data-limit="${defaultLimit}" data-tip="${escHtml(practiceTip)}">${escHtml(btnText)}</button>`;
-    } else {
-      practiceBtnHtml = `
-        <div class="split-btn-wrap" id="practice-split-wrap">
-          <button class="act-btn split-main" id="act-cram" data-limit="50" data-tip="${escHtml(practiceTip)}">${escHtml(practicePrefix)} 50</button>
-          <button class="act-btn split-caret" id="act-cram-caret" aria-label="Choose practice deck size" data-tip="Choose how many active cards to pull into this temporary Practice Deck (25, 50, 100, or 200).">&#9662;</button>
-          <div class="split-menu hidden" id="practice-size-menu" role="menu">
-            <div class="split-menu-hdr">Temporary Deck Size</div>
-            <button type="button" class="menu-row" data-cram-size="25"><span>25 cards</span><span class="menu-hint">Quick</span></button>
-            <button type="button" class="menu-row" data-cram-size="50"><span>50 cards</span><span class="menu-hint">Default</span></button>
-            <button type="button" class="menu-row" data-cram-size="100"><span>100 cards</span><span class="menu-hint">Deep</span></button>
-            <button type="button" class="menu-row" data-cram-size="200"><span>200 cards</span><span class="menu-hint">Max</span></button>
-          </div>
-        </div>
-      `;
+    if (hasActiveOverlays() && ovCnt > 0) {
+      deckQuery = getActiveOverlayQuery(deckQuery);
+      deckTitle += `, ${getActiveOverlayLabel()}`;
+      deckGuess = Math.min(deckGuess, ovCnt);
     }
+    setDeckTarget({
+      key: `${node.id}|${deckQuery}|${wantDue}`,
+      query: deckQuery,
+      title: deckTitle,
+      nodeId: node.id,
+      allSuspended,
+      allWord: deckQuery === node.queries.weak ? "All weak cards" : "",
+      scope: wantDue ? "due" : "all",
+      guess: wantDue ? dueCount : deckGuess,
+    });
 
-    html += `<div class="action-stack">
-      <div class="action-row">
-        ${primaryBtn}
-        ${practiceBtnHtml}
-      </div>
-    </div>`;
-
-    if (practiceCount === 0 && node.suspended > 0) {
-      html += `<div class="ins-note-box">All ${node.suspended.toLocaleString()} cards here are currently suspended. Open Gaps in Browser to unsuspend before starting a Practice Deck.</div>`;
-    }
+    const secondBtn =
+      node.suspended > 0
+        ? `<button class="act-btn" id="act-susp" data-tip="Open the ${node.suspended.toLocaleString()} suspended cards under this topic in Anki Browser so you can review or unsuspend them.">Open Gaps (${node.suspended.toLocaleString()})</button>`
+        : `<button class="act-btn" id="act-all" data-tip="Open all ${node.total.toLocaleString()} cards under this topic in Anki Browser.">Open Cards (${node.total.toLocaleString()})</button>`;
+    html += `<div class="action-stack">${deckButtonHtml(secondBtn)}</div>`;
+    if (allSuspended) html += `<div class="ins-note-box" id="deck-all-susp" data-count="${node.suspended.toLocaleString()}"></div>`;
 
     // Quiet secondary inline links
     const qLinks = [];
-    if (node.suspended > 0 || (state.spotlight === "due" && dueCount > 0)) {
-      qLinks.push(`<button type="button" class="ins-link" id="act-all" data-tip="Open all ${node.total.toLocaleString()} cards (active and suspended) under this topic in Anki Browser.">All cards (${node.total.toLocaleString()}) &#8599;</button>`);
+    if (node.suspended > 0) {
+      qLinks.push(`<button type="button" class="ins-link" id="act-all" data-tip="Open all ${node.total.toLocaleString()} cards (active and suspended) under this topic in Anki Browser.">Browse all (${node.total.toLocaleString()}) &#8599;</button>`);
     }
-    if (dueCount > 0 && !(state.spotlight === "due")) {
+    if (dueCount > 0) {
       qLinks.push(`<button type="button" class="ins-link" id="act-due" style="color:var(--c-due)" data-tip="Open the ${dueCount.toLocaleString()} cards due today or overdue in Anki Browser.">Due (${dueCount.toLocaleString()}) &#8599;</button>`);
-    }
-    if (state.spotlight === "due" && node.suspended > 0) {
-      qLinks.push(`<button type="button" class="ins-link" id="act-susp" data-tip="Open suspended cards under this topic in Anki Browser.">Suspended (${node.suspended.toLocaleString()}) &#8599;</button>`);
     }
     if (wCount > 0) {
       qLinks.push(`<button type="button" class="ins-link" id="act-weak" style="color:var(--c-weak)" data-tip="Open active cards with 2+ lapses or tagged leech in Anki Browser.">Weak (${wCount.toLocaleString()}) &#8599;</button>`);
     }
     if (node.hy_suspended > 0) {
-      qLinks.push(`<button type="button" class="ins-link" id="act-hy" data-tip="Open high-yield suspended cards under this topic in Anki Browser.">High-Yield (${node.hy_suspended.toLocaleString()}) &#8599;</button>`);
+      qLinks.push(`<button type="button" class="ins-link" id="act-hy" data-tip="Open high-yield suspended cards under this topic in Anki Browser.">High-yield gaps (${node.hy_suspended.toLocaleString()}) &#8599;</button>`);
     }
     if (ovCnt > 0) {
       qLinks.push(`<button type="button" class="ins-link active" id="act-ov-open" style="color:var(--c-overlay)" data-tip="Open cards matching your selected tag highlights inside this topic.">${escHtml(getActiveOverlayLabel())} (${ovCnt.toLocaleString()}) &#8599;</button>`);
@@ -2806,7 +3083,6 @@
 
     // Immediate Resource Gaps strip (no hidden fold, zero async delay!)
     const instantResGaps = Array.isArray(node.resource_gaps) ? node.resource_gaps : [];
-    const detailGapSources = cachedDetails && cachedDetails.gap_sources ? cachedDetails.gap_sources : [];
     if (instantResGaps.length > 0) {
       html += `
         <div class="res-gaps-box">
@@ -2816,23 +3092,6 @@
               .map(
                 (rg) =>
                   `<button class="stat-pill susp" data-browser="${escHtml(rg.query)}" data-tip="${rg.count.toLocaleString()} suspended ${plural(rg.count, "card")} in ${escHtml(node.label)} come from ${escHtml(rg.label)}. Click to view &amp; unsuspend in Anki Browser.">${escHtml(rg.label)} (${rg.count}) &#8599;</button>`
-              )
-              .join("")}
-          </div>
-        </div>
-      `;
-    } else if (detailGapSources.length > 0) {
-      const isWeakMode = cachedDetails.gap_mode === "weak";
-      const srcHeading = isWeakMode ? "Weak Cards by Resource" : "Suspended Cards by Resource";
-      html += `
-        <div class="res-gaps-box">
-          <div class="res-gaps-hdr">${srcHeading}</div>
-          <div class="stat-pills">
-            ${detailGapSources
-              .slice(0, 6)
-              .map(
-                (gs) =>
-                  `<button class="stat-pill ${isWeakMode ? "weak" : "susp"}" data-browser="${escHtml(gs.query)}" data-tip="Open these ${gs.count} cards from ${escHtml(gs.label)} in Anki Browser.">${escHtml(gs.label)} (${gs.count}) &#8599;</button>`
               )
               .join("")}
           </div>
@@ -2954,60 +3213,8 @@
       }
       html += `</div>`;
     } else {
-      if (!hasChildren) {
-        if (!cachedDetails && state.nodeDetailsPending.has(node.id)) {
-          html += `<div class="headline-sub" style="margin:6px 0 8px">Loading deeper tags &amp; sample cards…</div>`;
-        } else if (cachedDetails) {
-          if (cachedDetails.subtags && cachedDetails.subtags.length > 0) {
-            html += `<div class="section-hdr">Specific Tags Inside (${cachedDetails.subtags.length})</div><div class="neighbor-list">`;
-            for (const st of cachedDetails.subtags) {
-              const stCol = st.suspended >= st.total * 0.7 ? p.suspDot : (st.learned_pct >= 0.7 ? p.ramp[4].dot : p.ramp[2].dot);
-              const badge = st.suspended > 0 ? `${st.suspended} susp` : `${fmtPct(st.learned_pct)}`;
-              html += `
-                <div class="drill-row">
-                  <div style="min-width:0;flex:1">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                      <span class="neighbor-name" style="display:flex;align-items:center;gap:6px;min-width:0">
-                        <i class="lg-dot" style="background:${stCol};flex-shrink:0"></i>
-                        <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(st.label)}</span>
-                      </span>
-                      <span class="drill-badge ${st.suspended > 0 ? "" : "ok"}">${escHtml(badge)}</span>
-                    </div>
-                    <div class="neighbor-meta">${st.total.toLocaleString()} ${plural(st.total, "card")} &middot; ${fmtPct(st.learned_pct)} learned</div>
-                  </div>
-                  <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open cards tagged ${escHtml(st.label)} in Anki Browser.">&#8599;</button>
-                </div>
-              `;
-            }
-            html += `</div>`;
-          }
-          if (cachedDetails.cards && cachedDetails.cards.length > 0) {
-            html += `
-              <details class="ins-fold" style="margin-top:10px">
-                <summary>Sample Cards (${cachedDetails.cards.length}${cachedDetails.total_notes > cachedDetails.cards.length ? ` of ${cachedDetails.total_notes.toLocaleString()} notes` : ""})</summary>
-                <div class="ins-fold-body">
-                  <div class="neighbor-list">
-                    ${cachedDetails.cards.slice(0, 8).map((crd) => {
-                      const cCol = crd.state === "suspended" ? p.suspDot : (crd.state === "mature" ? p.ramp[4].dot : (crd.state === "young" ? p.ramp[2].dot : p.ramp[0].dot));
-                      return `
-                        <div class="card-preview-row">
-                          <span class="lg-dot" style="background:${cCol}"></span>
-                          <span class="card-snippet">${escHtml(crd.text)}</span>
-                          <span class="card-state-tag">${escHtml(crd.state)}</span>
-                          <button class="neighbor-pill" data-browser="${escHtml(crd.query)}" data-tip="Open this exact card in Anki Browser.">&#8599;</button>
-                        </div>
-                      `;
-                    }).join("")}
-                  </div>
-                </div>
-              </details>
-            `;
-          }
-        }
-      }
-
       html += `<div class="action-stack" style="margin-top:8px">
-        <button class="act-btn" id="act-trace" data-tip="Find the shortest chain of Shared-Card Bridges linking ${escHtml(node.label)} to any other topic on the map.">Trace Pathway To…</button>
+        <button class="act-btn" id="act-trace" data-tip="${state.pathPickerOpen ? "" : "Find the shortest chain of Shared-Card Bridges linking " + escHtml(node.label) + " to any other topic on the map."}">Trace Pathway To…</button>
       </div>`;
 
       if (state.pathPickerOpen) {
@@ -3018,6 +3225,8 @@
           </div>
         `;
       }
+
+      if (!hasChildren) html += `<div id="ins-details"></div>`;
 
       if (sharedNb.length > 0) {
         html += `<div class="section-hdr" data-tip="Topics that share exact Anki cards tagged in both places.">Shared-Card Bridges (${sharedNb.length})</div><div class="neighbor-list">`;
@@ -3063,7 +3272,9 @@
       }
     }
 
+    if (instantResGaps.length === 0) html += `<div id="ins-gap-sources"></div>`;
     elInsBody.innerHTML = html;
+    fillNodeDetails(node);
 
     elInsBody.querySelector("#ins-tab-inside")?.addEventListener("click", () => {
       state.inspectorTab = "inside";
@@ -3093,39 +3304,7 @@
       if (hasActiveOverlays()) sendCmd("atlas:browser:" + getActiveOverlayQuery(node.queries.all));
     });
 
-    const launchPractice = (limitVal) => {
-      if (practiceCount === 0) {
-        showToast("All cards here are suspended — click Open Gaps to unsuspend before creating a Practice Deck.", 3600);
-        return;
-      }
-      sendCmd(
-        "atlas:cram:" +
-          JSON.stringify({
-            title: practiceTitle,
-            query: practiceQuery,
-            limit: limitVal,
-            order: practiceOrder,
-          })
-      );
-    };
-
-    elInsBody.querySelector("#act-cram")?.addEventListener("click", () => launchPractice(defaultLimit));
-    const caretBtn = elInsBody.querySelector("#act-cram-caret");
-    const sizeMenu = elInsBody.querySelector("#practice-size-menu");
-    if (caretBtn && sizeMenu) {
-      caretBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        sizeMenu.classList.toggle("hidden");
-      });
-      for (const opt of sizeMenu.querySelectorAll("[data-cram-size]")) {
-        opt.addEventListener("click", (e) => {
-          e.stopPropagation();
-          sizeMenu.classList.add("hidden");
-          const sz = parseInt(opt.getAttribute("data-cram-size") || "50", 10);
-          launchPractice(sz);
-        });
-      }
-    }
+    wireDeckButton();
 
     const pathInput = elInsBody.querySelector("#path-dest-input");
     const pathHits = elInsBody.querySelector("#path-hits");
@@ -3157,6 +3336,9 @@
         }
       };
       pathInput.addEventListener("input", () => renderHits(pathInput.value));
+      pathInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && pathInput.value.trim()) pathHits.querySelector("[data-path-to]")?.click();
+      });
       renderHits("");
     }
 
@@ -3167,6 +3349,99 @@
     for (const btn of elInsBody.querySelectorAll("[data-browser]")) {
       btn.addEventListener("click", () => sendCmd("atlas:browser:" + btn.getAttribute("data-browser")));
     }
+  }
+
+  // Deeper tags, sample cards and weak/suspended sources come from Anki a moment after the panel opens
+  function fillNodeDetails(node, wire) {
+    const p = getPaletteSpec();
+    const cachedDetails = state.nodeDetailsCache.get(node.id) || null;
+    const box = elInsBody.querySelector("#ins-details");
+    const gapBox = elInsBody.querySelector("#ins-gap-sources");
+    if (box) {
+      let html = "";
+      if (!cachedDetails && state.nodeDetailsPending.has(node.id)) {
+        html = `<div class="headline-sub" style="margin:6px 0 8px">Loading deeper tags &amp; sample cards…</div>`;
+      } else if (cachedDetails) {
+        html = nodeDetailsHtml(cachedDetails, p);
+      }
+      const wasOpen = box.querySelector("details")?.open;
+      const top = elInsBody.scrollTop;
+      box.innerHTML = html;
+      if (wasOpen && box.querySelector("details")) box.querySelector("details").open = true;
+      if (wire) elInsBody.scrollTop = top;
+    }
+    if (gapBox) {
+      const sources = (cachedDetails && cachedDetails.gap_sources) || [];
+      const weak = cachedDetails && cachedDetails.gap_mode === "weak";
+      gapBox.innerHTML = sources.length
+        ? `<div class="res-gaps-box" style="margin-top:10px">
+            <div class="res-gaps-hdr">${weak ? "Weak Cards by Resource" : "Suspended Cards by Resource"}</div>
+            <div class="stat-pills">${sources
+              .slice(0, 6)
+              .map(
+                (gs) =>
+                  `<button class="stat-pill ${weak ? "weak" : "susp"}" data-browser="${escHtml(gs.query)}" data-tip="Open these ${gs.count} cards from ${escHtml(gs.label)} in Anki Browser.">${escHtml(gs.label)} (${gs.count}) &#8599;</button>`
+              )
+              .join("")}</div>
+          </div>`
+        : "";
+    }
+    if (!wire) return;
+    for (const part of [box, gapBox]) {
+      for (const btn of part ? part.querySelectorAll("[data-browser]") : []) {
+        btn.addEventListener("click", () => sendCmd("atlas:browser:" + btn.getAttribute("data-browser")));
+      }
+    }
+  }
+
+  function nodeDetailsHtml(cachedDetails, p) {
+    let html = "";
+    if (cachedDetails.subtags && cachedDetails.subtags.length > 0) {
+      html += `<div class="section-hdr">Specific Tags Inside (${cachedDetails.subtags.length})</div><div class="neighbor-list">`;
+      for (const st of cachedDetails.subtags) {
+        const stCol = nodeDotColor(st, p);
+        const badge = st.suspended > 0 ? `${st.suspended} susp` : `${fmtPct(st.learned_pct)}`;
+        html += `
+          <div class="drill-row">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <span class="neighbor-name" style="display:flex;align-items:center;gap:6px;min-width:0">
+                  <i class="lg-dot" style="background:${stCol};flex-shrink:0"></i>
+                  <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(st.label)}</span>
+                </span>
+                <span class="drill-badge ${st.suspended > 0 ? "" : "ok"}">${escHtml(badge)}</span>
+              </div>
+              <div class="neighbor-meta">${st.total.toLocaleString()} ${plural(st.total, "card")} &middot; ${fmtPct(st.learned_pct)} learned</div>
+            </div>
+            <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open cards tagged ${escHtml(st.label)} in Anki Browser.">&#8599;</button>
+          </div>
+        `;
+      }
+      html += `</div>`;
+    }
+    if (cachedDetails.cards && cachedDetails.cards.length > 0) {
+      html += `
+        <details class="ins-fold" style="margin-top:10px">
+          <summary>Sample Cards (${cachedDetails.cards.length}${cachedDetails.total_notes > cachedDetails.cards.length ? ` of ${cachedDetails.total_notes.toLocaleString()} notes` : ""})</summary>
+          <div class="ins-fold-body">
+            <div class="neighbor-list">
+              ${cachedDetails.cards.slice(0, 8).map((crd) => {
+                const cCol = crd.state === "suspended" ? p.suspDot : (crd.state === "mature" ? p.ramp[4].dot : (crd.state === "young" ? p.ramp[2].dot : p.ramp[0].dot));
+                return `
+                  <div class="card-preview-row">
+                    <span class="lg-dot" style="background:${cCol}"></span>
+                    <span class="card-snippet">${escHtml(crd.text)}</span>
+                    <span class="card-state-tag">${escHtml(crd.state)}</span>
+                    <button class="neighbor-pill" data-browser="${escHtml(crd.query)}" data-tip="Open this exact card in Anki Browser.">&#8599;</button>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        </details>
+      `;
+    }
+    return html;
   }
 
   function renderEdgeInspector(edge) {
@@ -3326,6 +3601,9 @@
     }
   });
 
+  const justPicked = () => (state.lastClick && Date.now() - state.lastClick.ts < 700 ? state.lastClick.id : null);
+  const zoomToTopic = (id) => (state.focusNodeId ? focusTopic(id) : flyToNode(id));
+
   window.addEventListener("mouseup", (e) => {
     if (!state.pointerDown) return;
     const wasMoved = state.dragMoved;
@@ -3334,34 +3612,36 @@
     canvas.classList.remove("dragging");
 
     if (wasMoved || e.target !== canvas) return;
+    if (e.detail > 1 && justPicked()) return; // second half of a double-click: dblclick handles it
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const hn = hitNodeScreen(sx, sy);
     if (hn) {
-      if (state.pathway) state.pathway = null;
+      leavePathway();
       state.selectedNodeId = hn.node.id;
       state.selectedEdgeId = null;
       state.pathPickerOpen = false;
       state.inspectorTab = null;
-      renderInspector();
+      state.lastClick = { id: hn.node.id, ts: Date.now() };
+      keepMapStill(renderInspector, hn.node.id);
       renderDock();
       requestDraw();
       return;
     }
     const he = hitEdgeScreen(sx, sy);
     if (he) {
-      if (state.pathway) state.pathway = null;
+      leavePathway();
       state.selectedEdgeId = he.edge.id;
       state.selectedNodeId = null;
-      renderInspector();
+      keepMapStill(renderInspector);
       requestDraw();
       return;
     }
     if (!state.pathway) {
       state.selectedNodeId = null;
       state.selectedEdgeId = null;
-      renderInspector();
+      keepMapStill(renderInspector);
       renderDock();
       requestDraw();
     }
@@ -3370,10 +3650,19 @@
   canvas.addEventListener("dblclick", (e) => {
     const rect = canvas.getBoundingClientRect();
     const hn = hitNodeScreen(e.clientX - rect.left, e.clientY - rect.top);
-    if (!hn) return;
-    if (state.focusNodeId) focusTopic(hn.node.id);
-    else flyToNode(hn.node.id);
+    // The first click may already have slid the map, so trust the topic it picked
+    const id = justPicked() || (hn ? hn.node.id : null);
+    if (id) zoomToTopic(id);
   });
+
+  // The first click can open this panel under the pointer: the second must not press what is there now
+  elInspector.addEventListener("click", (e) => {
+    if (e.detail < 2 || Date.now() - state.panelOpenedTs > 700) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = justPicked();
+    if (id && state.viewMode !== "grid") zoomToTopic(id);
+  }, true);
 
   canvas.addEventListener("mouseleave", () => {
     if (state.hoveredNodeId || state.hoveredEdgeId) {
@@ -3600,16 +3889,20 @@
   }
 
   elDockToggle.addEventListener("click", () => {
-    state.dockOpen = false;
-    elSubjectDock.classList.add("hidden");
+    keepMapStill(() => {
+      state.dockOpen = false;
+      elSubjectDock.classList.add("hidden");
+    });
     elDockOpen.classList.remove("hidden");
     if (elGridView) elGridView.classList.remove("has-dock");
     requestDraw();
   });
 
   elDockOpen.addEventListener("click", () => {
-    state.dockOpen = true;
-    elSubjectDock.classList.remove("hidden");
+    keepMapStill(() => {
+      state.dockOpen = true;
+      elSubjectDock.classList.remove("hidden");
+    });
     elDockOpen.classList.add("hidden");
     if (elGridView) elGridView.classList.add("has-dock");
     requestDraw();
@@ -3633,7 +3926,7 @@
     state.selectedNodeId = null;
     state.selectedEdgeId = null;
     state.pathPickerOpen = false;
-    renderInspector();
+    keepMapStill(renderInspector);
     updateChrome();
     requestDraw();
   });
@@ -3673,8 +3966,8 @@
       const labelLow = n.label.toLowerCase();
       const pathLow = (n.path || []).join(" ").toLowerCase();
       if (labelLow.includes(q) || pathLow.includes(q)) {
-        const starts = labelLow.startsWith(q) ? 3 : (labelLow.includes(q) ? 2 : 1);
-        localMatches.push({ score: starts * 10 + n.level, node: n });
+        const fit = labelLow === q ? 4 : labelLow.startsWith(q) ? 3 : labelLow.includes(q) ? 2 : 1;
+        localMatches.push({ score: fit * 10 - n.level, node: n });
       }
     }
     localMatches.sort((a, b) => b.score - a.score || b.node.total - a.node.total);
@@ -3706,23 +3999,6 @@
       html += `<div class="search-top-bar"><span>Searching all cards, synonyms &amp; tags…</span></div>`;
     }
 
-    if (remote && remote.subtags && remote.subtags.length > 0) {
-      html += `<div class="search-section-hdr">Deep Tags (${remote.subtags.length})</div>`;
-      for (const st of remote.subtags.slice(0, 6)) {
-        const stCol = st.suspended > 0 ? p.suspDot : p.ramp[4].dot;
-        html += `
-          <div class="search-item" data-kb-row="1" style="padding:5px 7px">
-            <button class="neighbor-jump" ${st.node_id ? `data-jump="${escHtml(st.node_id)}"` : `data-browser="${escHtml(st.query)}"`}>
-              <div class="search-item-title">${escHtml(st.label)}</div>
-              <div class="search-item-path">${escHtml(st.trail || "Tag")} &middot; ${st.hits} ${plural(st.hits, "note")}${st.suspended ? ` (${st.suspended} susp)` : ""}</div>
-            </button>
-            <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open this tag in Anki Browser.">&#8599;</button>
-            <span class="search-dot" style="background:${stCol}"></span>
-          </div>
-        `;
-      }
-    }
-
     const topicRows = [];
     const seenTopicIds = new Set();
     const maxTopics = remote && (remote.subtags?.length || remote.cards?.length) ? 6 : 12;
@@ -3750,7 +4026,7 @@
         const path = (node.path || []).slice(0, -1).join(" › ") || "Top Topic";
         const dotCol = nodeDotColor(node, p);
         html += `
-          <button class="search-item" data-kb-row="1" data-jump="${escHtml(node.id)}">
+          <button class="search-item" data-kb-row="t:${escHtml(node.id)}" data-jump="${escHtml(node.id)}">
             <div class="search-item-main">
               <div class="search-item-title">${escHtml(node.label)}</div>
               <div class="search-item-path">${escHtml(path)} · ${escHtml(sub)}</div>
@@ -3761,12 +4037,29 @@
       }
     }
 
+    if (remote && remote.subtags && remote.subtags.length > 0) {
+      html += `<div class="search-section-hdr">Deep Tags (${remote.subtags.length})</div>`;
+      for (const st of remote.subtags.slice(0, 6)) {
+        const stCol = st.suspended > 0 ? p.suspDot : "var(--text-soft)";
+        html += `
+          <div class="search-item" data-kb-row="g:${escHtml(st.query)}" style="padding:5px 7px">
+            <button class="neighbor-jump" ${st.node_id ? `data-jump="${escHtml(st.node_id)}"` : `data-browser="${escHtml(st.query)}"`}>
+              <div class="search-item-title">${escHtml(st.label)}</div>
+              <div class="search-item-path">${escHtml(st.trail || "Tag")} &middot; ${st.hits} ${plural(st.hits, "note")}${st.suspended ? ` (${st.suspended} susp)` : ""}</div>
+            </button>
+            <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open this tag in Anki Browser.">&#8599;</button>
+            <span class="search-dot" style="background:${stCol}"></span>
+          </div>
+        `;
+      }
+    }
+
     if (remote && remote.cards && remote.cards.length > 0) {
       html += `<div class="search-section-hdr">Top Matching Cards (${remote.cards.length})</div>`;
       for (const crd of remote.cards.slice(0, 5)) {
         const cCol = crd.state === "suspended" ? p.suspDot : (crd.state === "mature" ? p.ramp[4].dot : (crd.state === "young" ? p.ramp[2].dot : p.ramp[0].dot));
         html += `
-          <div class="search-item" data-kb-row="1" style="padding:5px 7px">
+          <div class="search-item" data-kb-row="c:${escHtml(crd.query)}" style="padding:5px 7px">
             <button class="neighbor-jump" ${crd.node_id ? `data-jump="${escHtml(crd.node_id)}"` : `data-browser="${escHtml(crd.query)}"`}>
               <div class="search-item-path" style="color:var(--text);white-space:normal">${escHtml(crd.text)}</div>
             </button>
@@ -3783,15 +4076,28 @@
       }
     }
 
+    const chosenRow = getSearchSelectableRows()[state.searchActiveIdx]?.dataset.kbRow || null;
     elSearchResults.innerHTML = html;
     elSearchResults.classList.remove("hidden");
-    state.searchActiveIdx = -1;
+    // Late results must not move the user's pick to another row
+    state.searchActiveIdx = chosenRow ? getSearchSelectableRows().findIndex((r) => r.dataset.kbRow === chosenRow) : -1;
+    updateSearchKbHighlight();
 
     elSearchResults.querySelector("#sr-highlight")?.addEventListener("click", () => {
       state.searchHighlightIds = new Set(allHitIds);
       elSearchResults.classList.add("hidden");
+      if (state.viewMode !== "grid") {
+        // An open topic, bridge or pathway decides what is lit on the map, so close it first
+        clearFocusAll();
+        elInsClose.click();
+        renderDock();
+      } else if (state.gridRootId && ![...allHitIds].some((id) => isInside(id, state.gridRootId))) {
+        state.gridRootId = state.selectedNodeId = null;
+        renderInspector();
+        renderDock();
+        renderGridView();
+      }
       updateChrome();
-      if (state.viewMode !== "grid") requestDraw();
       showToast(`Highlighted ${allHitIds.size} matching ${plural(allHitIds.size, "topic")}`);
     });
     for (const btn of elSearchResults.querySelectorAll("[data-jump]")) {
@@ -3818,6 +4124,17 @@
       });
     });
   }
+
+  elSearch.addEventListener("focus", () => {
+    const q = elSearch.value.trim();
+    if (!q) return;
+    renderSearchPopup();
+    // A refresh or another deck drops the earlier results, so ask again
+    if (q.length >= 2 && state.lastRemoteSearch?.query.toLowerCase() !== q.toLowerCase()) {
+      clearTimeout(state.searchTimer);
+      sendCmd("atlas:search:" + JSON.stringify({ query: q, token: ++state.searchToken }));
+    }
+  });
 
   elSearch.addEventListener("input", () => {
     const rawQ = elSearch.value.trim();
@@ -3856,16 +4173,24 @@
     if (state.viewMenuOpen && elMoreWrap && !elMoreWrap.contains(e.target)) {
       closeViewMenu();
     }
-    const sizeMenu = document.getElementById("practice-size-menu");
-    const splitWrap = document.getElementById("practice-split-wrap");
-    if (sizeMenu && !sizeMenu.classList.contains("hidden") && splitWrap && !splitWrap.contains(e.target)) {
-      sizeMenu.classList.add("hidden");
-    }
   });
 
+  // Runs before Anki's own Esc handler, which would close the whole window. Esc is only passed on when there
+  // is nothing left to step back from.
   window.addEventListener("keydown", (e) => {
+    const took = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "f" || e.key === "F")) {
+      took();
+      elSearch.focus();
+      elSearch.select();
+      return;
+    }
     if (document.activeElement === elSearch) {
       if (e.key === "Escape") {
+        took();
         elSearchResults.classList.add("hidden");
         state.searchActiveIdx = -1;
         elSearch.blur();
@@ -3905,12 +4230,15 @@
       return;
     }
 
-    if (document.activeElement && document.activeElement.id === "path-dest-input") {
+    const typing = document.activeElement && document.activeElement.matches("input, select, textarea");
+    if (typing && document.activeElement.id !== "deck-limit") {
       if (e.key === "Escape") {
+        took();
         document.activeElement.blur();
       }
       return;
     }
+    if (e.key !== "Escape" && (typing || e.metaKey || e.ctrlKey || e.altKey)) return;
 
     if (e.key === "/") {
       e.preventDefault();
@@ -3926,9 +4254,15 @@
     } else if (e.key === "Escape") {
       hideUiTip();
       hideHoverCard();
-      const sizeMenu = document.getElementById("practice-size-menu");
-      if (sizeMenu && !sizeMenu.classList.contains("hidden")) {
-        sizeMenu.classList.add("hidden");
+      const canStepBack =
+        state.deckMenu?.open || state.viewMenuOpen || state.overlayMenuOpen || state.pathway || state.focusNodeId ||
+        state.isolatedRootId || (state.viewMode === "grid" && state.gridRootId) || state.selectedNodeId ||
+        state.selectedEdgeId || hasAnyActiveFilter();
+      if (!canStepBack) return;
+      took();
+      if (state.deckMenu?.open) {
+        setDeckMenuOpen(false);
+        document.getElementById("deck-caret")?.focus();
       } else if (state.viewMenuOpen) {
         closeViewMenu();
       } else if (state.overlayMenuOpen) {
@@ -3939,7 +4273,10 @@
       } else if (state.viewMode === "grid" && state.gridRootId) {
         // Step up one level in Grid drilldown (L2 -> L1 -> All Subjects)
         const curRoot = state.nodesById.get(state.gridRootId);
-        const parentId = curRoot && curRoot.parent_id && state.nodesById.has(curRoot.parent_id)
+        const inside = state.selectedNodeId && state.selectedNodeId !== state.gridRootId; // a small topic opened from here
+        const parentId = inside
+          ? state.gridRootId
+          : curRoot && curRoot.parent_id && state.nodesById.has(curRoot.parent_id)
           ? curRoot.parent_id
           : null;
         state.gridRootId = parentId;
@@ -3953,17 +4290,15 @@
         state.selectedNodeId = null;
         state.selectedEdgeId = null;
         state.pathPickerOpen = false;
-        renderInspector();
+        keepMapStill(renderInspector);
         renderDock();
+        if (state.viewMode === "grid") renderGridView();
         requestDraw();
-      } else if (state.stateFilter || state.searchHighlightIds) {
-        state.stateFilter = null;
-        state.searchHighlightIds = null;
-        updateChrome();
-        requestDraw();
+      } else {
+        clearAllFilters();
       }
     }
-  });
+  }, true);
 
   function handleResize() {
     hideUiTip();
@@ -3979,6 +4314,13 @@
 
   window.addEventListener("resize", () => {
     handleResize();
+    // Keep the user's place as long as the chosen topic is still in view
+    const dot = state.pathway || state.focusNodeId || state.isolatedRootId ? null : state.sceneById.get(state.selectedNodeId);
+    if (dot && state.viewMode !== "grid") {
+      projectScene();
+      const { left, right } = panelPads(12);
+      if (dot.sx > left && dot.sx < state.width - right && dot.sy > 0 && dot.sy < state.height) return;
+    }
     fitCamera(true);
   });
 
@@ -3997,6 +4339,8 @@
     } else if (typeof prefs.colorblind_mode === "boolean") {
       state.palette = prefs.colorblind_mode ? "colorblind" : "anki";
     }
+    if (prefs.deck_mode === "study" || prefs.deck_mode === "practice") state.deckMode = prefs.deck_mode;
+    syncDeckUi();
     const prevMode = state.viewMode;
     state.viewMode =
       prefs.view_mode === "grid" || prefs.view_mode === "2d" || prefs.view_mode === "3d"
@@ -4015,8 +4359,9 @@
     if (!details || !details.id) return;
     state.nodeDetailsPending.delete(details.id);
     state.nodeDetailsCache.set(details.id, details);
-    if (state.selectedNodeId === details.id && !state.pathway) {
-      renderInspector();
+    if (state.selectedNodeId === details.id && !state.pathway && !state.selectedEdgeId) {
+      const node = state.nodesById.get(details.id);
+      if (node) fillNodeDetails(node, true);
     }
   };
 
@@ -4026,20 +4371,27 @@
       return;
     }
     state.lastRemoteSearch = res;
-    if (!elSearchResults.classList.contains("hidden") || elSearch.value.trim().length >= 2) {
+    if (!elSearchResults.classList.contains("hidden") || document.activeElement === elSearch) {
       renderSearchPopup();
     }
   };
 
   window.atlasSetLoading = function (on) {
     elLoading.classList.toggle("hidden", !on);
+    elLoading.classList.remove("failed");
     if (on) elLoadingText.textContent = "Loading your Anki Atlas…";
   };
 
   window.atlasShowError = function (msg) {
     elLoading.classList.remove("hidden");
+    elLoading.classList.add("failed");
     elLoadingText.textContent = msg || "Unable to load Anki Atlas.";
+    elHudStats.textContent = "";
   };
+  elLoadingRetry.addEventListener("click", () => {
+    window.atlasSetLoading(true);
+    sendCmd("atlas:refresh");
+  });
 
   window.atlasToast = function (msg) {
     showToast(msg, 3400);
@@ -4058,6 +4410,7 @@
       elSpotlightSelect.value = "all";
     }
     state.stateFilter = null;
+    state.searchHighlightIds = null;
     state.activeOverlayIds.clear();
     state.overlayMenuOpen = false;
     elOverlayPanel?.classList.add("hidden");
@@ -4070,6 +4423,22 @@
 
   window.atlasReceiveGraph = function (payload) {
     elLoading.classList.add("hidden");
+    elLoading.classList.remove("failed");
+    // Same deck and exam: this is a refresh, so the user stays exactly where they were
+    const was = state.graph;
+    const place =
+      was && was.deck_filter === payload.deck_filter && was.exam_scope === payload.exam_scope
+        ? {
+            focus: state.focusNodeId, isolated: state.isolatedRootId, pathway: state.pathway, picker: state.pathPickerOpen,
+            tab: state.inspectorTab, dock: state.dockTab, gridRoot: state.gridRootId, node: state.selectedNodeId,
+            edge: state.selectedEdgeId, filter: state.stateFilter, hits: state.searchHighlightIds, cam: state.cam,
+            details: state.nodeDetailsCache.get(state.selectedNodeId),
+            fold: Boolean(elInsBody.querySelector("#ins-details details")?.open),
+            typing: elInsBody.querySelector("#deck-limit:focus, #path-dest-input:focus"),
+            target: state.targetCam, gridTop: elGridView.scrollTop, insTop: elInsBody.scrollTop, dockTop: elDockList.scrollTop,
+          }
+        : null;
+    state.deckCounts.clear();
     state.graph = payload;
     state.nodesById = new Map();
     state.allEdges = payload.edges || [];
@@ -4105,8 +4474,8 @@
     for (const oid of Array.from(state.activeOverlayIds)) {
       if (!state.overlaysById.has(oid)) state.activeOverlayIds.delete(oid);
     }
-    state.overlayMenuOpen = false;
-    elOverlayPanel?.classList.add("hidden");
+    state.overlayMenuOpen = Boolean(place && state.overlayMenuOpen);
+    elOverlayPanel?.classList.toggle("hidden", !state.overlayMenuOpen);
     renderOverlayPanel();
 
     const decks = payload.decks || [];
@@ -4139,7 +4508,7 @@
     state.dockTab = "subjects";
     state.gridRootId = null;
     state.searchHighlightIds = null;
-    state.searchActiveIdx = -1;
+    if (!place) state.searchActiveIdx = -1;
     state.lastRemoteSearch = null;
     state.nodeDetailsCache.clear();
     state.nodeDetailsPending.clear();
@@ -4149,9 +4518,49 @@
     state.lastInspectorKey = null;
     state.lastGridRootKey = "__init__";
     state.lastInputTs = Date.now();
-    hideToast();
+    if (!place) hideToast();
     hideHoverCard();
     hideUiTip();
+    if (place) {
+      const known = (id) => (id && state.nodesById.has(id) ? id : null);
+      state.focusNodeId = known(place.focus);
+      state.isolatedRootId = known(place.isolated);
+      state.gridRootId = known(place.gridRoot);
+      state.selectedNodeId = known(place.node);
+      state.selectedEdgeId = place.edge;
+      state.inspectorTab = place.tab;
+      state.dockTab = place.dock;
+      state.stateFilter = place.filter;
+      state.searchHighlightIds = place.hits;
+      if (place.pathway) state.pathway = findShortestPath(place.pathway.fromId, place.pathway.toId);
+      state.pathPickerOpen = place.picker && Boolean(state.selectedNodeId);
+      state.lastGridRootKey = state.gridRootId || state.isolatedRootId || "";
+      handleResize();
+      buildScene();
+      if (state.selectedEdgeId && !state.sceneEdges.some((x) => x.edge.id === state.selectedEdgeId)) state.selectedEdgeId = null;
+      renderInspector();
+      if (place.details && state.selectedNodeId === place.node && elInsBody.querySelector("#ins-details")) {
+        // The old deeper tags stay on screen until the fresh ones arrive
+        state.nodeDetailsCache.set(place.node, place.details);
+        fillNodeDetails(state.nodesById.get(place.node), true);
+        state.nodeDetailsCache.delete(place.node);
+        const fold = elInsBody.querySelector("#ins-details details");
+        if (fold) fold.open = place.fold;
+      }
+      const box = place.typing && document.getElementById(place.typing.id);
+      if (box) {
+        box.value = place.typing.value;
+        box.dispatchEvent(new Event("input"));
+        box.focus({ preventScroll: true });
+      }
+      state.cam = place.cam;
+      state.targetCam = place.target;
+      elGridView.scrollTop = place.gridTop;
+      elInsBody.scrollTop = place.insTop;
+      elDockList.scrollTop = place.dockTop;
+      requestDraw();
+      return;
+    }
     renderInspector();
     handleResize();
     buildScene();

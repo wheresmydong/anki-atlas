@@ -4,6 +4,7 @@
     "view_mode": "grid",
     "theme": "auto",
     "palette": "anki",
+    "deck_mode": "practice",
     "window_width": 1340,
     "window_height": 860
 }
