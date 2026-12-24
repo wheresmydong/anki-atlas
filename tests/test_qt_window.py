@@ -179,7 +179,7 @@ class TestQtWindow(unittest.TestCase):
 
             // View menu -> 4-way Palette switcher (Anki -> Minimal -> Pastel -> Colorblind -> Anki)
             const matureDefault = getComputedStyle(document.body).getPropertyValue("--c-mature").trim();
-            const legendSwatch = document.querySelector('.state-chip[data-state="mature"] .lg-swatch');
+            const legendSwatch = document.querySelector('.state-chip[data-state="mature"] .lg-dot');
             const legendMatureDefault = legendSwatch ? getComputedStyle(legendSwatch).backgroundColor : "";
             document.getElementById("btn-menu-trigger").click();
             document.querySelector('.pal-opt[data-palette="minimal"]').click();
@@ -486,7 +486,7 @@ class TestQtWindow(unittest.TestCase):
         self.assertTrue(res["gridHiddenIn2d"])
         self.assertTrue(res["noConceptsBtn"])
         self.assertTrue(res["noCbToolbarBtn"])
-        self.assertIn("Hatched = suspended", res["hudGrid"])
+        self.assertIn("learned", res["hudGrid"])
         self.assertTrue(res["minimalActive"])
         self.assertTrue(res["pastelActive"])
         self.assertNotEqual(res["matureDefault"], res["maturePastel"])

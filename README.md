@@ -4,7 +4,7 @@ An **offline** knowledge map and mastery explorer for Anki. See what you know, t
 
 ## Key Features
 
-- **Mastery Grid, 2D Map & 3D Constellation:** Browse everything in a crisp proportional Grid view (click any block to drill down, sort by size/gaps/mastery/weak/due, press `Esc` to step back) or switch to calm 2D/3D topic networks with clickable Shared-Card Bridge counts.
+- **Mastery Grid, 2D Map & 3D Constellation:** Browse everything in a calm Grid view (click any block to drill down, sort by size/gaps/mastery/weak/due, press `Esc` to step back) or switch to calm 2D/3D topic networks with clickable Shared-Card Bridge counts.
 - **Works with Any Deck Structure:** Automatically builds a clean 3-level hierarchy from your nested `::` tags (including multi-root decks), flat tags, or subdecks—no manual configuration required. Cards temporarily inside Filtered/Practice Decks stay mapped to their home deck.
 - **Deep Tag, Card Text & Medical Synonym Search (`/`):** Top-level map stays uncluttered at 3 levels, while clicking any leaf topic expands **Specific Tags Inside** (Level 4–5+) and search matches card text, deep tags, and clinical synonyms with full `↑ / ↓ / Enter` keyboard navigation.
 - **Due Today, Multi-Select Tag Highlights & Filters:** Filter by **Due Today / Overdue**, **Suspended Gaps**, **Weak / Lapsed**, or **Reviewed (7d / 30d)**, and combine multiple subdecks or resource tags (`Tags`) with exact union counts and one-click **Clear Filters**.
@@ -12,7 +12,7 @@ An **offline** knowledge map and mastery explorer for Anki. See what you know, t
 - **Borrow Suspended Cards:** Tick **Include suspended** to use a topic's suspended cards. When a Study deck ends, the ones you answered stay active and the rest are suspended again. After Practice, all of them are suspended again.
 - **Calm Topic Inspector:** Inspect progress at a glance with **Open Gaps** and **Due** links into the Browser, instant **Suspended Cards by Resource** pills, and expandable **Sample Cards**.
 - **Cross-Topic Bridges & Pathway Tracing:** Hover or click any topic on the 2D/3D map to reveal Shared-Card Bridges with card-count pills, browse **Related Topics** in the Inspector, isolate neighborhoods (`F`), or trace shortest pathways between topics.
-- **Light / Dark / Auto & 4 Color Palettes (`···`):** Override Light/Dark mode independently of Anki and choose between **Anki** (refined blue New, smooth green Young→Mature, hatched warm yellow Suspended), **Minimal**, **Pastel**, and **Colorblind** (Okabe-Ito).
+- **Light / Dark / Auto & 4 Color Palettes (`···`):** Override Light/Dark mode independently of Anki and choose between **Anki** (blue New, green progress, yellow Suspended), **Minimal**, **Pastel**, and **Colorblind** (Okabe-Ito).
 - **100% Offline & Collection-Safe:** Zero external requests, CDNs, or telemetry. Looking around the map changes nothing, and Atlas never edits your notes or tags. Your cards change only when you start a Study or Practice deck, as described above. There is one Atlas deck at a time; when you finish it, press **End**, or start another topic, its cards go back to their own decks.
 
 ## Opening Anki Atlas

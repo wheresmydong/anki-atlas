@@ -1498,6 +1498,10 @@ def build_graph(
     node_sizes: dict[str, int] = {}
     all_nids_in_view: set[int] = set()
     browser_deck = chosen_deck if taxonomy_mode in ("step_subjects", "generic_tags") else ""
+    plain_tag_notes: collections.Counter[str] = collections.Counter()
+    if taxonomy_mode == "generic_tags":
+        for nid in note_stats:
+            plain_tag_notes.update({t for t in note_tags.get(nid, []) if "::" not in t})
 
     for lvl in (1, 2, 3):
         for node_id, nids in node_nids[lvl].items():
@@ -1535,6 +1539,12 @@ def build_graph(
             raw_arg = meta["raw_list"] if len(meta["raw_list"]) > 1 else meta["raw"]
             node_qk = meta["query_kind"]
             node_deck_prefix = browser_deck if node_qk == "tag" else ""
+            # Left-over topics hold only the notes no other topic took; their deck or plain tag alone finds more
+            only = ""
+            if taxonomy_mode == "generic_tags" and (
+                node_qk == "deck" or (lvl == 1 and plain_tag_notes.get(meta["raw"], 0) > len(nids))
+            ):
+                only = " nid:" + ",".join(map(str, sorted(nids)))
 
             nodes_by_id[node_id] = {
                 "id": node_id,
@@ -1573,11 +1583,11 @@ def build_graph(
                 "y": 0.0,
                 "z": 0.0,
                 "queries": {
-                    "all": build_browser_query(raw_arg, node_qk, "all", deck_prefix=node_deck_prefix),
-                    "suspended": build_browser_query(raw_arg, node_qk, "suspended", deck_prefix=node_deck_prefix),
-                    "hy_suspended": build_browser_query(raw_arg, node_qk, "hy_suspended", deck_prefix=node_deck_prefix),
-                    "weak": build_browser_query(raw_arg, node_qk, "weak", deck_prefix=node_deck_prefix),
-                    "due": build_browser_query(raw_arg, node_qk, "due", deck_prefix=node_deck_prefix),
+                    "all": build_browser_query(raw_arg, node_qk, "all", deck_prefix=node_deck_prefix) + only,
+                    "suspended": build_browser_query(raw_arg, node_qk, "suspended", deck_prefix=node_deck_prefix) + only,
+                    "hy_suspended": build_browser_query(raw_arg, node_qk, "hy_suspended", deck_prefix=node_deck_prefix) + only,
+                    "weak": build_browser_query(raw_arg, node_qk, "weak", deck_prefix=node_deck_prefix) + only,
+                    "due": build_browser_query(raw_arg, node_qk, "due", deck_prefix=node_deck_prefix) + only,
                 },
             }
             node_sizes[node_id] = tot

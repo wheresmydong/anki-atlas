@@ -175,7 +175,8 @@ class TestRealWindow(unittest.TestCase):
         r.mw.state = "deckBrowser"
         self.comes_back()
         self.assertEqual(r.text("#ins-title"), "Cardiology")  # still there
-        self.assertEqual(r.text(".compact-counts"), "12 mature · 16 young · 28 new · 0 suspended")
+        for part in ("12 mature", "16 young", "28 new", "0 suspended"):
+            self.assertIn(part, r.text(".compact-counts"))
         r.col.decks.select(S.deck_status(r.col)["did"])
         self.answer(20, CardAnswer.EASY)
         self.comes_back()
@@ -284,6 +285,165 @@ class TestRealWindow(unittest.TestCase):
         self.assertEqual(started, "Renal")
         spin(900)
         self.assertIsNone(S.get_session(r.col))
+
+    def double_click(self, selector):
+        x, y = self.r.js(f"(() => {{ const e = document.querySelector({selector!r}); e.scrollIntoView({{block: 'nearest'}}); const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }})()")
+        self.r.click_at(x, y, double=True, gap=160)  # a slow hand: Atlas has already reacted to the first click
+        spin(900)
+
+    def test_double_clicking_start_or_end_presses_nothing_else(self):
+        r = self.r
+        for i in range(9):  # enough subtopics to have some behind the menu
+            r.add(f"{A}Cardiology::Part_{i}::Leaf", 2)
+        r.js("document.querySelector('[data-view=\"2d\"]').click()")
+        self.comes_back()
+        r.topic("Cardiology")
+        r.click("#deck-caret")
+        spot = r.js(
+            "(() => { const m = document.getElementById('deck-menu'), b = document.getElementById('deck-start').getBoundingClientRect();"
+            " m.classList.add('hidden'); const x = b.left + b.width / 2; let y = b.top + 3;"
+            " while (y < b.bottom - 3 && !document.elementFromPoint(x, y).closest('#inspector button')) y += 1;"
+            " const row = y < b.bottom - 3; m.classList.remove('hidden'); return row ? [x, y] : null; })()"
+        )
+        self.assertTrue(spot, "nothing behind the Start button, so this would test nothing")
+        r.js("window.__stray = 0; document.getElementById('inspector').addEventListener('click', (e) => { if (e.detail > 1 && e.target.closest('button')) window.__stray += 1; })")
+        r.click_at(*spot, double=True)
+        spin(900)
+        self.assertEqual(r.js("window.__stray"), 0, "the second click pressed what was behind the menu")
+        self.assertEqual(S.deck_status(r.col)["left"], 58)
+        self.assertEqual(r.text("#ins-title"), "Cardiology")
+        r.mw.state = "deckBrowser"
+        self.comes_back()
+        self.double_click("#deck-end")
+        self.assertIsNone(S.get_session(r.col))
+        self.assertTrue(r.shown("#ins-title"), "the topic panel closed")
+
+    def test_double_clicking_a_subject_opens_only_that_subject(self):
+        r = self.r
+        self.double_click(".grid-subj-head")
+        opened = r.text("#ins-title")
+        self.assertIn(opened, ("Cardiology", "Neurology", "Renal", "Immunology"))
+        self.assertEqual(self.st("s.nodesById.get(s.gridRootId).label"), opened)
+        self.double_click(".segmented [data-view='grid']")  # the same button twice still works
+        self.assertEqual(self.st("s.viewMode"), "grid")
+
+    def test_ticks_follow_the_cards(self):
+        """Atlas's own Include suspended tick, and a High yield tick whose row is gone, must not stay behind."""
+        r = self.r
+        r.topic("Immunology")
+        self.assertEqual(r.text("#deck-go"), "Practice 12")
+        r.col.sched.unsuspend_cards(r.lymph[:7])
+        self.comes_back()
+        self.assertEqual(r.text("#deck-go"), "Practice 7")
+        r.click("#deck-caret")
+        r.click('[data-deck-check="susp"]')
+        r.col.sched.unsuspend_cards(r.lymph[7:8])
+        self.comes_back()
+        self.assertEqual(r.text("#deck-go"), "Practice 12", "the user's own tick stays")
+        r.topic("Renal")
+        r.click("#deck-caret")
+        r.click('[data-deck-check="hy"]')
+        self.assertEqual(r.text("#deck-go"), "Practice 16")
+        nids = r.col.find_notes("tag:*HighYield*")
+        r.col.tags.bulk_remove(nids, HY)
+        self.comes_back()
+        self.assertFalse(r.shown('[data-deck-check="hy"]'))
+        self.assertEqual(r.text("#deck-go"), "Practice 40")
+
+    def test_topics_with_parentheses(self):
+        """AnKing has First Aid topics like "Cytochrome P-450 interactions (selected)"."""
+        r = self.r
+        r.add(f"{A}Cardiology::Toxicities_(all)::Cytochrome_P-450_interactions_(selected)", 6)
+        self.comes_back()
+        r.js("window.atlasLocateNode([...__t.state.nodesById.values()].find((n) => /selected/.test(n.label)).id)")
+        spin(500)
+        self.assertIn("6 cards", r.text("#ins-body"))
+        self.assertEqual(r.text("#deck-go"), "Practice 6")
+        r.click("#deck-go")
+        spin(900)
+        self.assertEqual(S.deck_status(r.col)["left"], 6)
+
+    def test_deleting_the_deck_in_anki_puts_borrowed_cards_back(self):
+        """...at once, not at the next visit to the deck list: they would show up in normal reviews until then."""
+        import anki_atlas
+        from anki.collection import OpChanges
+
+        r, active = self.r, lambda: sum(r.col.get_card(c).queue != -1 for c in r.lymph)
+        did = S.start_deck(r.col, "Lymph", f'"tag:{A}Immunology::*"', "practice", "all", True).did
+        r.mw.state = "deckBrowser"
+        r.col.decks.remove([did])
+        self.assertEqual(active(), 12)
+        anki_atlas._on_change(OpChanges(deck=True), None)
+        spin(500)
+        self.assertEqual((active(), S.get_session(r.col)), (0, None))
+        r.col.undo()  # must not be undone again at once
+        anki_atlas._on_change(OpChanges(deck=True), None)
+        spin(500)
+        self.assertEqual(active(), 12)
+
+    def test_nothing_is_put_away_while_the_profile_closes(self):
+        import anki_atlas
+
+        r = self.r
+        did = S.start_deck(r.col, "Lymph", f'"tag:{A}Immunology::*"', "practice", "all", True).did
+        r.mw.state = "deckBrowser"
+        r.col.decks.remove([did])
+        try:
+            anki_atlas._closing = True
+            anki_atlas._on_sync()
+            spin(400)
+            self.assertIsNotNone(S.get_session(r.col))
+            anki_atlas._closing = False
+            anki_atlas._on_sync()
+            spin(400)
+            self.assertIsNone(S.get_session(r.col))
+        finally:
+            anki_atlas._closing = False
+
+    def test_left_over_topics_study_what_they_show(self):
+        """Your own tags: notes no topic took are grouped by deck or plain tag, whose own search finds far more."""
+        def own_tags(r):
+            for tag, n in (("Block1::Renal", 9), ("Block2::Heart", 8), ("exam", 2)):
+                r.add(tag, n)
+            r.add("Block1::Lungs", 5, more=("exam",))
+            model = r.col.models.by_name("Basic")
+            for i in range(3):
+                note = r.col.new_note(model)
+                note["Front"] = f"no tag {i}"
+                r.col.add_note(note, r.col.decks.id("AnKing"))
+
+        self.r.close()
+        self.r = r = Rig(own_tags, {"deck_filter": "AnKing"})
+        names = r.js("[...document.querySelectorAll('#dock-list .subj-name')].map((e) => e.textContent)")
+        for name in names:
+            r.topic(name)
+            shown = r.js("__t.state.nodesById.get(__t.state.selectedNodeId).total")
+            self.assertEqual(r.text("#deck-go"), f"Practice {shown}", name)
+        self.assertGreaterEqual(len(names), 4)
+
+    def test_panel_counts_every_note(self):
+        """It used to stop after the first 3,000 notes."""
+        from anki_atlas.window import inspect_node_in_col
+
+        c = self.r.col
+        model, deck = c.models.by_name("Basic"), c.decks.id("AnKing")
+        ids = []
+        for i in range(3100):
+            note = c.new_note(model)
+            note["Front"], note.tags = f"n{i}", ["Big::Topic", "Big::Topic::Deep", "#Pathoma"]
+            c.add_note(note, deck)
+            ids.append(note.id)
+        c.sched.suspend_notes(ids)
+        out = inspect_node_in_col(c, "x", "tag:Big::Topic", raw_tag="Big::Topic")
+        self.assertEqual([t["total"] for t in out["subtags"]], [3100])
+        self.assertEqual(max(g["count"] for g in out["gap_sources"]), 3100)
+        self.assertEqual(len(out["cards"]), 15)
+
+    def test_button_never_promises_more_than_a_deck_holds(self):
+        r = self.r
+        r.topic("Cardiology")
+        r.js("atlasReceiveDeckCounts(__t.state.deckTarget.query, {due: [0, 0, 0, 0], new: [10500, 0, 0, 0], later: [0, 0, 0, 0], buried: 0, held: 0})")
+        self.assertEqual(r.text("#deck-go"), "Practice 9,999")
 
     def test_menu_help_never_covers_the_next_choice(self):
         r = self.r

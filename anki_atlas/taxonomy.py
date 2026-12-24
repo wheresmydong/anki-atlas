@@ -308,7 +308,7 @@ def escape_anki_tag(tag: str) -> str:
         .replace("*", "\\*")
         .replace("_", "\\_")
     )
-    if any(ch.isspace() for ch in escaped):
+    if any(ch.isspace() or ch in "()" for ch in escaped):  # bare parentheses are search syntax
         return f'tag:"{escaped}"'
     return f"tag:{escaped}"
 

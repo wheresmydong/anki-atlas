@@ -214,10 +214,10 @@ def main():
     r.close()
 
     pal = "".join(f'<img class="w" style="margin:0" src="pal-{n}.png" width="350">' for n in ("anki", "minimal", "pastel", "colorblind"))
-    crop = "width:374px;height:578px;background-image:url(menu.png);background-size:1340px auto;background-position:-967px -48px"
+    crop = "width:374px;height:600px;background-image:url(menu.png);background-size:1340px auto;background-position:-967px -48px"
     pages = {
         "hero": (600, "<h1>See your whole deck as a map.<br>Study any part of it.</h1>" + window("map", 640)),
-        "study": (640, f'<div style="display:flex;gap:34px;align-items:center;height:100%"><div style="flex:1"><h1>Study or practice any topic</h1><ul style="padding:0;margin-top:8px"><li><b>Study:</b> real reviews that count</li><li><b>Practice:</b> extra reps that never touch your due dates</li><li>All, due, new or high yield</li><li>Short on time? Type a number</li><li>Borrow suspended cards, no Browser needed</li></ul></div><div class="c" style="{crop}"></div></div>'),
+        "study": (662, f'<div style="display:flex;gap:34px;align-items:center;height:100%"><div style="flex:1"><h1>Study or practice any topic</h1><ul style="padding:0;margin-top:8px"><li><b>Study:</b> real reviews that count</li><li><b>Practice:</b> extra reps that never touch your due dates</li><li>All, due, new or high yield</li><li>Short on time? Type a number</li><li>Borrow suspended cards, no Browser needed</li></ul></div><div class="c" style="{crop}"></div></div>'),
         "gaps": (560, "<h1>Spot your gaps at a glance</h1><p>Mastered, in progress, new and suspended, for every topic.</p>" + window("grid", 650)),
         "path": (560, "<h1>See how topics connect</h1><p>Trace a path between any two topics, then study it.</p>" + window("path", 650)),
         "search": (560, "<h1>Search everything at once</h1><p>Topics, deep tags, card text and medical synonyms.</p>" + window("search", 650)),

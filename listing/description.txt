@@ -6,13 +6,15 @@ Big decks hide what you don't know. Anki Atlas turns the tags you already have i
 
 **No setup. No account. 100% offline.**
 
+**New in 1.3:** clearer colors with one simple legend, a grid that shows your progress in every topic, and lots of fixes.
+
 ## See it in action
 
 Pick a topic, choose your cards, start:
 
 <img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-demo.gif" width="640" alt="Opening Cardiology, choosing Study, high yield only, 20 cards, and starting">
 
-## New in 1.2: study or practice any topic
+## Study or practice any topic
 
 <img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-study.png" width="640" alt="The Study / Practice menu for a topic">
 
@@ -26,7 +28,7 @@ Pick a topic, choose your cards, start:
 
 <img src="https://raw.githubusercontent.com/wheresmydong/anki-atlas/main/listing/atlas-gaps.png" width="640" alt="Grid of subjects showing mature, young, new and suspended cards">
 
-- Every subject shows its mature, young, new, and suspended cards at a glance.
+- Every subject and topic shows how much you've learned, and what's still new or suspended, at a glance.
 - Sort by biggest gaps, weakest cards, lowest mastery, or what's due today.
 - **Study Next** suggests where to go next.
 - Click down from subject to topic to the deepest tag, and open any set of cards in the Browser.

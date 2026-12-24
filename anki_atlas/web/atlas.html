@@ -41,7 +41,7 @@
 
       <div class="topbar-right">
         <div id="view-pills" class="segmented" role="tablist" aria-label="View mode">
-          <button class="seg-btn active" data-view="grid" role="tab" data-tip="Mastery Grid — proportional cards &amp; tiles shaded smoothly by progress. Press V to cycle views.">Grid</button>
+          <button class="seg-btn active" data-view="grid" role="tab" data-tip="Mastery Grid: every subject with its topics, colored by progress. Press V to switch views.">Grid</button>
           <button class="seg-btn" data-view="2d" role="tab" data-tip="2D Topic Map — flat pan-and-zoom map of organ-system clusters. Hover or click any topic to reveal Shared-Card Bridges.">2D</button>
           <button class="seg-btn" data-view="3d" role="tab" data-tip="3D Topic Map — rotatable 3D cluster view. Drag to orbit, right-drag to pan, scroll to zoom. Hover any topic to see its bridges.">3D</button>
         </div>
@@ -77,20 +77,20 @@
             </div>
             <div class="menu-section-hdr" style="margin-top:8px">Color Palette</div>
             <div class="palette-picker" role="radiogroup" aria-label="Color palette">
-              <button type="button" class="pal-opt active" data-palette="anki" role="radio" aria-checked="true" data-tip="Refined Anki colors: soft blue New, smooth green Young→Mature, warm hatched yellow Suspended, red Weak, violet Tag Highlights.">
-                <span class="pal-swatches"><i style="background:#60a5fa"></i><i style="background:#22c55e"></i><i style="background:#eab308"></i></span>
+              <button type="button" class="pal-opt active" data-palette="anki" role="radio" aria-checked="true" data-tip="Anki's own colors: blue for new, green for progress, yellow for suspended.">
+                <span class="pal-swatches"></span>
                 <span>Anki</span>
               </button>
-              <button type="button" class="pal-opt" data-palette="minimal" role="radio" aria-checked="false" data-tip="Quiet monochrome neutral surfaces with a smooth green mastery ramp and muted gray hatched Suspended.">
-                <span class="pal-swatches"><i style="background:#d4d4d8"></i><i style="background:#79c793"></i><i style="background:#278051"></i></span>
+              <button type="button" class="pal-opt" data-palette="minimal" role="radio" aria-checked="false" data-tip="Quiet grays, with green only for progress.">
+                <span class="pal-swatches"></span>
                 <span>Minimal</span>
               </button>
-              <button type="button" class="pal-opt" data-palette="pastel" role="radio" aria-checked="false" data-tip="Soft warm Catppuccin pastels for gentle, low-strain study sessions.">
-                <span class="pal-swatches"><i style="background:#89b4fa"></i><i style="background:#a6e3a1"></i><i style="background:#f9e2af"></i></span>
+              <button type="button" class="pal-opt" data-palette="pastel" role="radio" aria-checked="false" data-tip="Soft, warm colors that are easy on the eyes.">
+                <span class="pal-swatches"></span>
                 <span>Pastel</span>
               </button>
-              <button type="button" class="pal-opt" data-palette="colorblind" role="radio" aria-checked="false" data-tip="Colorblind-safe Okabe-Ito palette: teal New, sky→cobalt blue mastery ramp, hatched gray-gold Suspended, vermilion Weak, magenta Highlights.">
-                <span class="pal-swatches"><i style="background:#2dd4bf"></i><i style="background:#56b4e9"></i><i style="background:#0072b2"></i></span>
+              <button type="button" class="pal-opt" data-palette="colorblind" role="radio" aria-checked="false" data-tip="Blue for progress and gold for suspended, easy to tell apart with any color vision.">
+                <span class="pal-swatches"></span>
                 <span>Colorblind</span>
               </button>
             </div>
@@ -165,20 +165,14 @@
 
     <footer id="hud-legend" class="hud-bar">
       <div class="legend-row">
-        <div class="legend-ramp" data-tip="Mastery scale: unstudied New cards deepen smoothly through Young into solid Mature mastery (100%).">
-          <span class="ramp-lbl">New</span>
-          <span class="ramp-steps" aria-hidden="true">
-            <i class="r-0"></i><i class="r-1"></i><i class="r-2"></i><i class="r-3"></i><i class="r-4"></i>
-          </span>
-          <span class="ramp-lbl">Mature</span>
+        <div class="legend-states" role="group" aria-label="Show only topics in one state">
+          <button type="button" class="state-chip" data-state="new" aria-pressed="false" data-tip="Topics you haven't started yet. Click to show only these, click again to show all."><i class="lg-dot c-new"></i>New</button>
+          <button type="button" class="state-chip" data-state="started" aria-pressed="false" data-tip="Topics you have begun, less than a third of the way to mastered. Click to show only these, click again to show all."><i class="lg-dot c-started"></i>Started</button>
+          <button type="button" class="state-chip" data-state="halfway" aria-pressed="false" data-tip="Topics that are well under way. Click to show only these, click again to show all."><i class="lg-dot c-halfway"></i>Halfway</button>
+          <button type="button" class="state-chip" data-state="mature" aria-pressed="false" data-tip="Topics where about 70% of the cards or more are mature (21 days or longer between reviews). Click to show only these, click again to show all."><i class="lg-dot c-mature"></i>Mastered</button>
+          <button type="button" class="state-chip" data-state="suspended" aria-pressed="false" data-tip="Topics where at least 70% of the cards are suspended. Click to show only these, click again to show all."><i class="lg-dot c-suspended"></i>Suspended</button>
         </div>
-        <span class="legend-sep" aria-hidden="true"></span>
-        <div class="legend-states" aria-label="Filter by state">
-          <button class="state-chip" data-state="mature" data-tip="Mastered topics (&ge;70% mature cards with intervals &ge;21 days). Click to filter; click again to clear."><i class="lg-swatch sw-mature"></i>Mastered</button>
-          <button class="state-chip" data-state="progress" data-tip="Topics actively in progress (young, learning, or mixed mature/new cards). Click to filter."><i class="lg-swatch sw-progress"></i>In Progress</button>
-          <button class="state-chip" data-state="new" data-tip="Topics that are mostly unstudied New cards (&ge;50% new). Click to filter."><i class="lg-swatch sw-new"></i>New</button>
-          <button class="state-chip" data-state="suspended" data-tip="Paused topics (&ge;70% suspended cards) shown with a subtle diagonal hatch. Click to filter."><i class="lg-swatch sw-suspended"></i>Suspended</button>
-        </div>
+        <div id="legend-scale" class="legend-scale hidden"></div>
       </div>
       <div id="hud-stats" class="hud-stats">Loading collection…</div>
     </footer>

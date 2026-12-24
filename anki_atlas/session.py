@@ -25,7 +25,12 @@ SCOPES = ("all", "due", "new")
 MAX_CARDS = 9999
 # Decks put back on this computer: deck id -> when. Kept in the Anki profile (see __init__), which never syncs.
 ended_here: dict[int, int] = {}
+# Suspended cards lent to a Practice deck that ended here: deck id -> {"cards", "started", "ended"}. Kept the same way.
+lent_here: dict[int, dict[str, Any]] = {}
+_LENT_DAYS = 14
 _DECK_PREFIXES = ("Atlas Study — ", "Atlas Practice — ")
+START_LABELS = {"study": "Atlas Study", "practice": "Atlas Practice"}  # as shown after Undo in Anki's Edit menu
+END_LABEL = "End Atlas Deck"
 
 # Filtered deck orders (anki.decks FilteredDeckConfig order)
 _ORDER_DUE = 6
@@ -268,6 +273,7 @@ def clean_title(title: str) -> str:
 
 def _put_back(col: Any, session: dict[str, Any] | None) -> tuple[int, int]:
     """Send every Atlas deck's cards home, suspend unfinished borrowed cards again. (returned, resuspended)"""
+    were_open = _sessions(col)
     unfinished = _unfinished_borrowed(col)
     hidden = _hidden_by_practice(col)
     if hidden:
@@ -284,8 +290,16 @@ def _put_back(col: Any, session: dict[str, Any] | None) -> tuple[int, int]:
         alive += [int(c) for c in col.db.list(f"SELECT id FROM cards WHERE queue != -1 AND id IN ({marks})", *part)]
     if alive:
         col.sched.suspend_cards(alive)
+    now = int(time.time() * 1000)
+    for old in [did for did, lent in lent_here.items() if lent["ended"] < now - _LENT_DAYS * 86_400_000]:
+        del lent_here[old]
+    for s in were_open:
+        if s.get("mode") == "practice" and s.get("borrowed"):
+            lent_here.setdefault(
+                int(s["did"]), {"cards": list(s["borrowed"]), "started": int(s.get("started") or 0), "ended": now}
+            )
     if session is not None:
-        ended_here[int(session["did"])] = int(time.time() * 1000)
+        ended_here.setdefault(int(session["did"]), now)  # the first End counts: a sync may bring the deck back
         col.set_config(SESSION_KEY, None, undoable=True)
     return returned, len(alive)
 
@@ -360,7 +374,7 @@ def start_deck(
         col.set_config(SESSION_KEY, note, undoable=True)
         return did
 
-    changes, did = _one_step(col, f"Atlas {label}", work)
+    changes, did = _one_step(col, START_LABELS[mode], work)
     count = int(col.db.scalar("SELECT COUNT(*) FROM cards WHERE did = ?", did) or 0)
     return DeckResult(changes, did=did, count=count, borrowed=len(borrowed), title=name, mode=mode)
 
@@ -372,7 +386,7 @@ def end_deck(col: Any) -> DeckResult:
         from anki.collection import OpChanges
 
         return DeckResult(OpChanges())
-    changes, (returned, resuspended) = _one_step(col, "End Atlas Deck", lambda: _put_back(col, session))
+    changes, (returned, resuspended) = _one_step(col, END_LABEL, lambda: _put_back(col, session))
     info = session or {}
     return DeckResult(
         changes,
@@ -381,6 +395,59 @@ def end_deck(col: Any) -> DeckResult:
         title=str(info.get("title") or ""),
         mode=str(info.get("mode") or "practice"),
     )
+
+
+def after_undo(col: Any, operation: str) -> None:
+    """Undoing End (or the start that ended the deck before it) opens that deck again, so it is no longer "put back
+    here". Only our own steps count: a sync clears the undo list, so they never bring back a note from a sync."""
+    if operation in (END_LABEL, *START_LABELS.values()):
+        for session in _sessions(col):
+            ended_here.pop(int(session["did"]), None)
+            lent_here.pop(int(session["did"]), None)
+
+
+def before_sync(col: Any) -> None:
+    """A lent card that is active before a sync was made active here, by the user: it is theirs now."""
+    for lent in lent_here.values():
+        kept: list[int] = []
+        for part in _chunks([int(c) for c in lent["cards"]]):
+            marks = ",".join("?" * len(part))
+            kept += [int(c) for c in col.db.list(f"SELECT id FROM cards WHERE queue = -1 AND id IN ({marks})", *part)]
+        lent["cards"] = kept
+
+
+def _practised_late(col: Any) -> list[int]:
+    """Lent cards that another device, not yet knowing the deck had ended, practised afterwards: a sync brings them
+    back active. A card that got a real answer since is left alone."""
+    out: set[int] = set()
+    open_now = {int(s["did"]) for s in _sessions(col)}
+    for did, lent in lent_here.items():
+        if int(did) in open_now:
+            continue
+        cards = [int(c) for c in lent["cards"]]
+        for part in _chunks(cards):
+            marks = ",".join("?" * len(part))
+            out.update(
+                int(c)
+                for c in col.db.list(
+                    f"SELECT DISTINCT r.cid FROM revlog r JOIN cards c ON c.id = r.cid WHERE r.cid IN ({marks}) "
+                    "AND r.id >= ? AND r.type = 3 AND r.factor = 0 AND c.queue != -1 AND c.odid = 0",
+                    *part,
+                    int(lent["ended"]),
+                )
+            )
+        out -= _really_answered(col, lent, sorted(out))
+    return sorted(out)
+
+
+def suspend_practised_late(col: Any) -> DeckResult:
+    """After a sync: suspend them again, as Practice promised."""
+    cards = _practised_late(col)
+    if not cards:
+        from anki.collection import OpChanges
+
+        return DeckResult(OpChanges())
+    return DeckResult(col.sched.suspend_cards(cards).changes, resuspended=len(cards))
 
 
 def deck_status(col: Any) -> dict[str, Any] | None:

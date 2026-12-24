@@ -167,6 +167,66 @@ class TestSession(unittest.TestCase):
         self.col.undo()
         self.assertEqual(S.deck_status(self.col)["left"], 60)
 
+    def practise_elsewhere(self, cids, factor=0):
+        """What a sync brings after a phone that had not heard of End practised the borrowed cards."""
+        for cid in cids:
+            last = int(self.col.db.scalar("SELECT max(id) FROM revlog") or 0)
+            at = max(last + 1, int(time.time() * 1000) + 5000)
+            self.col.db.execute("INSERT INTO revlog VALUES (?,?,-1,3,0,0,?,5000,3)", at, cid, factor)
+            self.col.db.execute("UPDATE cards SET queue = type WHERE id = ?", cid)
+
+    def test_practised_on_a_phone_after_end(self):
+        S.lent_here.clear()
+        S.start_deck(self.col, "X", Q, "practice", "all", True)
+        S.end_deck(self.col)
+        S.before_sync(self.col)
+        self.practise_elsewhere(self.susp[:4])
+        self.assertEqual(S.suspend_practised_late(self.col).resuspended, 4)
+        self.assertEqual({self.col.get_card(c).queue for c in self.susp}, {-1})
+        self.assertEqual(S.suspend_practised_late(self.col).resuspended, 0)
+
+    def test_cards_the_user_unsuspended_stay_theirs(self):
+        S.lent_here.clear()
+        S.start_deck(self.col, "X", Q, "practice", "all", True)
+        S.end_deck(self.col)
+        self.col.sched.unsuspend_cards(self.susp[:4])
+        S.before_sync(self.col)
+        self.practise_elsewhere(self.susp[:4])
+        self.assertEqual(S.suspend_practised_late(self.col).resuspended, 0)
+        # studied for real elsewhere: stays active as well
+        self.practise_elsewhere(self.susp[5:6], factor=2500)
+        self.assertEqual(S.suspend_practised_late(self.col).resuspended, 0)
+
+    def test_undo_opens_the_deck_again(self):
+        """Undoing End, with the deck itself deleted by hand, used to leave the borrowed cards active for good."""
+        for mode in S.MODES:
+            for path in ("delete end undo end", "end undo delete end", "next undo delete end"):
+                with self.subTest(mode=mode, path=path):
+                    r = S.start_deck(self.col, "X", Q, mode, "all", True)
+                    for step in path.split():
+                        if step == "delete":
+                            self.col.decks.remove([r.did])
+                        elif step == "undo":
+                            S.after_undo(self.col, self.col.undo().operation)
+                        elif step == "next":
+                            S.start_deck(self.col, "Y", f"cid:{self.new[0]}", mode, "all")
+                        else:
+                            S.end_deck(self.col)
+                    self.assertEqual({self.col.get_card(c).queue for c in self.susp}, {-1})
+                    self.assertIsNone(S.get_session(self.col))
+
+    def test_undo_of_something_else_keeps_the_deck_put_back(self):
+        """A sync can bring back the note of a deck that ended here; undoing a review must not reopen it."""
+        S.start_deck(self.col, "X", Q, "study", "all", True)
+        note = dict(S.get_session(self.col))
+        S.end_deck(self.col)
+        self.col.sched.unsuspend_cards(self.susp[:4])  # the user's own choice, afterwards
+        self.col.set_config(S.SESSION_KEY, note)
+        self.col.sched.bury_cards(self.new[:1])
+        S.after_undo(self.col, self.col.undo().operation)
+        S.end_deck(self.col)
+        self.assertEqual([self.col.get_card(c).queue == -1 for c in self.susp[:5]], [False] * 4 + [True])
+
     def test_deck_deleted_in_anki(self):
         r = S.start_deck(self.col, "X", Q, "study", "new", True)
         self.col.decks.remove([r.did])

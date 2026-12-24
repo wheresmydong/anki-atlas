@@ -111,6 +111,9 @@ def _on_top_toolbar_links(links: list[str], toolbar: Any) -> None:
         links.append(link)
 
 
+_closing = False  # the profile is closing: Anki still syncs then, but can't run our clean-up any more
+
+
 def _finish_done_deck(*_args: Any) -> None:
     """A Study / Practice deck with no cards left puts itself away, even with Atlas closed."""
     from aqt import mw
@@ -118,7 +121,7 @@ def _finish_done_deck(*_args: Any) -> None:
     from . import session
 
     col = getattr(mw, "col", None)
-    if col is None or mw.state != "deckBrowser":
+    if col is None or _closing or mw.state != "deckBrowser":
         return
     try:
         if not session.is_finished(col):
@@ -130,13 +133,54 @@ def _finish_done_deck(*_args: Any) -> None:
     CollectionOp(mw, session.end_deck).failure(lambda _err: None).run_in_background()
 
 
+def _on_change(changes: Any, _handler: Any) -> None:
+    """The Atlas deck may just have been deleted in the deck list: put borrowed cards back before they show up in
+    normal reviews. Not right after an undo, which would be undone again at once."""
+    from aqt import mw
+
+    if changes.deck and mw.col is not None and not mw.col.undo_status().redo:
+        _finish_done_deck()
+
+
+def _before_sync(*_args: Any) -> None:
+    from aqt import mw
+
+    from . import session
+
+    try:
+        session.before_sync(mw.col)
+    except Exception:
+        pass
+
+
+def _on_sync(*_args: Any) -> None:
+    from aqt import mw
+
+    from . import session
+
+    if mw.col is None or _closing:
+        return
+    try:
+        late = bool(session.lent_here and session._practised_late(mw.col))
+    except Exception:
+        late = False
+    if late:
+        from aqt.operations import CollectionOp
+
+        CollectionOp(mw, session.suspend_practised_late).failure(lambda _err: None).run_in_background()
+    _finish_done_deck()
+
+
 def _on_collection_did_load(*_args: Any) -> None:
+    global _closing
+    _closing = False
     from aqt import mw
 
     from . import session
 
     if mw.pm.profile is not None:
         session.ended_here = mw.pm.profile.setdefault("ankiAtlasEnded", {})
+        session.lent_here = mw.pm.profile.setdefault("ankiAtlasLent", {})
 
 
 def _on_answer(*_args: Any) -> None:
@@ -150,10 +194,22 @@ def _on_answer(*_args: Any) -> None:
         pass
 
 
+def _on_undo(changes: Any) -> None:
+    from aqt import mw
+
+    from . import session
+
+    try:
+        session.after_undo(mw.col, changes.operation)
+    except Exception:
+        pass
+
+
 def _on_profile_will_close() -> None:
-    global _atlas_window
+    global _atlas_window, _closing
     from .window import clear_cache
 
+    _closing = True
     if _atlas_window is not None:
         try:
             _atlas_window.close()
@@ -174,8 +230,11 @@ def _init() -> None:
     gui_hooks.collection_did_load.append(_on_collection_did_load)
     gui_hooks.profile_will_close.append(_on_profile_will_close)
     gui_hooks.state_did_change.append(_finish_done_deck)
-    gui_hooks.sync_did_finish.append(_finish_done_deck)
+    gui_hooks.sync_will_start.append(_before_sync)
+    gui_hooks.sync_did_finish.append(_on_sync)
+    gui_hooks.operation_did_execute.append(_on_change)
     gui_hooks.reviewer_did_answer_card.append(_on_answer)
+    gui_hooks.state_did_undo.append(_on_undo)
     gui_hooks.reviewer_will_show_context_menu.append(_on_reviewer_context_menu)
     gui_hooks.browser_will_show_context_menu.append(_on_browser_context_menu)
 

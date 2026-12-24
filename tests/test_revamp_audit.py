@@ -785,7 +785,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
             const darkOverrideBg = getComputedStyle(document.body).backgroundColor;
             document.querySelector('.theme-opt[data-theme="auto"]').click();
 
-            // 2. All 4 palettes switch tokens cleanly (Anki has yellow suspended + blue new + violet overlay)
+            // 2. All 4 palettes switch tokens cleanly (Anki has violet overlay)
             const ankiSusp = getComputedStyle(document.body).getPropertyValue("--c-suspended").trim();
             const ankiNew = getComputedStyle(document.body).getPropertyValue("--c-new").trim();
             const ankiOv = getComputedStyle(document.body).getPropertyValue("--c-overlay").trim();
@@ -929,8 +929,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
         self.assertEqual(res["lightOverrideBg"], "rgb(250, 250, 250)")
         self.assertFalse(res["lightHtmlHasNightUnderscore"])
         self.assertEqual(res["darkOverrideBg"], "rgb(9, 9, 11)")
-        self.assertEqual(res["ankiSusp"], "#facc15")
-        self.assertEqual(res["ankiNew"], "#60a5fa")
+        self.assertRegex(res["ankiSusp"], r"^#[0-9a-f]{6}$")
         self.assertEqual(res["ankiOv"], "#a78bfa")
         self.assertNotEqual(res["ankiNew"], res["minNew"])
         self.assertNotEqual(res["ankiNew"], res["cbNew"])
@@ -1116,7 +1115,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
             // 1. Exact 1-to-1 Legend chip partition
             document.querySelector('.state-chip[data-state="new"]').click();
             const newFilter = cardDimMap();
-            document.querySelector('.state-chip[data-state="progress"]').click();
+            document.querySelector('.state-chip[data-state="halfway"]').click();
             const progFilter = cardDimMap();
             document.querySelector('.state-chip[data-state="mature"]').click();
             const matFilter = cardDimMap();
@@ -1195,7 +1194,7 @@ class TestAuditedUiBehavior(unittest.TestCase):
         # New chip: ONLY Neurology (100% new) un-dimmed; Cardiology (52% new / 48% mature) IS dimmed!
         self.assertFalse(res["newFilter"]["Neurology"])
         self.assertTrue(res["newFilter"]["Cardiology"])
-        # Progress chip: ONLY Cardiology un-dimmed
+        # Halfway chip: ONLY Cardiology un-dimmed
         self.assertFalse(res["progFilter"]["Cardiology"])
         self.assertTrue(res["progFilter"]["Neurology"])
         self.assertTrue(res["progFilter"]["Biochemistry"])

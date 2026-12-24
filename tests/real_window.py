@@ -223,7 +223,7 @@ class Rig:
     def _target(self):
         return self.win.web.focusProxy() or self.win.web
 
-    def click_at(self, x, y, double=False):
+    def click_at(self, x, y, double=False, gap=40):
         t, p = self._target(), QPoint(round(x), round(y))
         QTest.mouseMove(t, p)
         if double:
@@ -236,7 +236,7 @@ class Rig:
                 (QEvent.Type.MouseButtonRelease, none),
             ):
                 APP.sendEvent(t, QMouseEvent(kind, at, t.mapToGlobal(at), left, held, Qt.KeyboardModifier.NoModifier))
-                spin(40)
+                spin(gap)
         else:
             QTest.mouseClick(t, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
         spin(90)

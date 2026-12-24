@@ -45,6 +45,7 @@
   const elUiTip = document.getElementById("ui-tip");
   const elHudStats = document.getElementById("hud-stats");
   const elStateChips = Array.from(document.querySelectorAll(".state-chip"));
+  const elLegendScale = document.getElementById("legend-scale");
   const elInspector = document.getElementById("inspector");
   const elInsCrumb = document.getElementById("ins-crumb");
   const elInsTitle = document.getElementById("ins-title");
@@ -86,7 +87,7 @@
     systemDark: true,
     dark: true,
     palette: "anki",       // "anki" | "minimal" | "pastel" | "colorblind"
-    stateFilter: null,     // null | "mature" | "progress" | "new" | "suspended"
+    stateFilter: null,     // null | "new" | "started" | "halfway" | "mature" | "suspended"
     dockTab: "subjects",   // "subjects" | "priority"
     inspectorTab: null,    // null (auto) | "inside" | "connections"
     gridRootId: null,
@@ -99,6 +100,7 @@
     nodeDetailsCache: new Map(),
     nodeDetailsPending: new Set(),
     dockOpen: true,
+    mapHint: false,        // show how to move the map, once ever
 
     // Study / Practice
     deckMode: "practice",      // "study" | "practice" (remembered)
@@ -113,6 +115,7 @@
     drawnBridgePills: [],
     lastInspectorKey: null,
     lastGridRootKey: "__init__",
+    lastGridFilterKey: "",
 
     selectedNodeId: null,
     selectedEdgeId: null,
@@ -172,6 +175,7 @@
           theme: state.theme,
           palette: state.palette,
           deck_mode: state.deckMode,
+          map_hint_seen: !state.mapHint,
         })
     );
   }
@@ -193,6 +197,13 @@
       toastTimer = null;
     }
     elToast.classList.add("hidden");
+  }
+
+  function showMapHint() {
+    if (!state.mapHint || state.viewMode === "grid" || !state.sceneNodes.length) return;
+    state.mapHint = false;
+    savePrefs();
+    showToast(`Drag to ${state.viewMode === "3d" ? "turn" : "move"} the map, scroll to zoom, click a topic to open it.`, 7000);
   }
 
   function plural(n, one, many) {
@@ -217,8 +228,12 @@
   }
 
   // --- Palette & Theme Engine (Anki Classic, Minimal, Pastel, Colorblind x Light/Dark) ---
-  function getPaletteSpec() {
-    const pal = state.palette;
+  // New, Started, Halfway, Mastered: each step stands out more from the background than the one before
+  function progressRamp(fresh, started, halfway, mastered) {
+    return [fresh, started, halfway, halfway, mastered].map((dot) => ({ dot })); // one per nodeMasteryStep
+  }
+
+  function getPaletteSpec(pal = state.palette) {
     const dark = state.dark;
 
     if (pal === "colorblind") {
@@ -240,15 +255,9 @@
           recentColor: "#2dd4bf",
           overlayColor: "#e879f9",
           suspFill: "#272210",
-          suspStroke: "#fde047",
-          suspDot: "#fde047",
-          ramp: [
-            { bg: "#0f2c27", fg: "#5eead4", bd: "#1d544a", dot: "#2dd4bf" },
-            { bg: "#102336", fg: "#93c5fd", bd: "#1c3d5c", dot: "#60a5fa" },
-            { bg: "#163b5c", fg: "#bae6fd", bd: "#235887", dot: "#38bdf8" },
-            { bg: "#1f5c8f", fg: "#eff8ff", bd: "#2e7bb8", dot: "#2b80c7" },
-            { bg: "#2b80c7", fg: "#ffffff", bd: "#4c9ee3", dot: "#3b82f6" },
-          ],
+          suspStroke: "#ceae38",
+          suspDot: "#ceae38",
+          ramp: progressRamp("#5a5751", "#1c5c94", "#3f97e3", "#b9e2ff"),
         };
       }
       return {
@@ -267,16 +276,10 @@
         dueColor: "#e69f00",
         recentColor: "#009e73",
         overlayColor: "#cc79a7",
-        suspFill: "#f6f1dc",
-        suspStroke: "#c79a00",
-        suspDot: "#c79a00",
-        ramp: [
-          { bg: "#e6f7f2", fg: "#006b4e", bd: "#a7e6d5", dot: "#009e73" },
-          { bg: "#e6f4fe", fg: "#0c4a6e", bd: "#bae0fd", dot: "#7cc4fa" },
-          { bg: "#b9dffc", fg: "#083857", bd: "#85c5f7", dot: "#56b4e9" },
-          { bg: "#61aef0", fg: "#052238", bd: "#3993e3", dot: "#2d8fd9" },
-          { bg: "#0072b2", fg: "#ffffff", bd: "#005a8d", dot: "#0072b2" },
-        ],
+        suspFill: "#fbf4da",
+        suspStroke: "#cda22c",
+        suspDot: "#cda22c",
+        ramp: progressRamp("#c2beb6", "#8fcdf7", "#2f87d0", "#093c6b"),
       };
     }
 
@@ -299,15 +302,9 @@
           recentColor: "#74c7ec",
           overlayColor: "#cba6f7",
           suspFill: "#352f24",
-          suspStroke: "#f9e2af",
-          suspDot: "#f9e2af",
-          ramp: [
-            { bg: "#24304c", fg: "#b4d0fb", bd: "#394d78", dot: "#89b4fa" },
-            { bg: "#263638", fg: "#b8e8b8", bd: "#354e4b", dot: "#7fb896" },
-            { bg: "#2d4c42", fg: "#d1f4cf", bd: "#3f6c5c", dot: "#8fd1a6" },
-            { bg: "#3b6d54", fg: "#effcef", bd: "#518f70", dot: "#9be0a8" },
-            { bg: "#549669", fg: "#11111b", bd: "#73b888", dot: "#a6e3a1" },
-          ],
+          suspStroke: "#e6c888",
+          suspDot: "#e6c888",
+          ramp: progressRamp("#6288d2", "#3f7355", "#69b583", "#c9f8c4"),
         };
       }
       return {
@@ -326,16 +323,10 @@
         dueColor: "#fe640b",
         recentColor: "#209fb5",
         overlayColor: "#8839ef",
-        suspFill: "#f8f0d8",
-        suspStroke: "#df8e1d",
-        suspDot: "#df8e1d",
-        ramp: [
-          { bg: "#e1ecfc", fg: "#1e4b99", bd: "#b8d0f7", dot: "#1e66f5" },
-          { bg: "#e3f3e6", fg: "#2b5e2e", bd: "#c2e3c8", dot: "#96d1a4" },
-          { bg: "#c1e7ca", fg: "#1f4f22", bd: "#9cd4a9", dot: "#74c287" },
-          { bg: "#88cf98", fg: "#163b18", bd: "#62b876", dot: "#54ad68" },
-          { bg: "#40a02b", fg: "#ffffff", bd: "#348422", dot: "#40a02b" },
-        ],
+        suspFill: "#fdf3dd",
+        suspStroke: "#dd9a2b",
+        suspDot: "#dd9a2b",
+        ramp: progressRamp("#93b3f6", "#a3dc9f", "#4ea352", "#22651f"),
       };
     }
 
@@ -358,15 +349,9 @@
           recentColor: "#60a5fa",
           overlayColor: "#f59e0b",
           suspFill: "#1c1c21",
-          suspStroke: "#6b7280",
-          suspDot: "#6b7280",
-          ramp: [
-            { bg: "#1c1c20", fg: "#d4d4d8", bd: "#2e2e34", dot: "#71717a" },
-            { bg: "#112319", fg: "#9ce0b2", bd: "#1d3e2b", dot: "#4e9d6c" },
-            { bg: "#173a25", fg: "#c2f0cf", bd: "#255a3b", dot: "#48b071" },
-            { bg: "#205c39", fg: "#eafbf0", bd: "#2e7d4f", dot: "#3ec174" },
-            { bg: "#2b8250", fg: "#ffffff", bd: "#3da367", dot: "#34a862" },
-          ],
+          suspStroke: "#9aa0ae",
+          suspDot: "#9aa0ae",
+          ramp: progressRamp("#4b4b53", "#1d6f43", "#33ab67", "#a7f3c1"),
         };
       }
       return {
@@ -385,20 +370,14 @@
         dueColor: "#ea580c",
         recentColor: "#2563eb",
         overlayColor: "#d97706",
-        suspFill: "#ededef",
-        suspStroke: "#9ca3af",
-        suspDot: "#9ca3af",
-        ramp: [
-          { bg: "#f4f4f5", fg: "#3f3f46", bd: "#e4e4e7", dot: "#a1a1aa" },
-          { bg: "#ebf7ee", fg: "#18512f", bd: "#c4e8cd", dot: "#8bd1a1" },
-          { bg: "#c6ebd0", fg: "#124326", bd: "#97d5a8", dot: "#66bd83" },
-          { bg: "#79c793", fg: "#0a2d18", bd: "#56b175", dot: "#43a368" },
-          { bg: "#278051", fg: "#ffffff", bd: "#1d643e", dot: "#278051" },
-        ],
+        suspFill: "#f1f1f4",
+        suspStroke: "#7c818e",
+        suspDot: "#7c818e",
+        ramp: progressRamp("#cfcfd6", "#94dcab", "#39a166", "#115c3a"),
       };
     }
 
-    // Default: Refined Anki Classic (Blue New, Smooth Green Young->Mature, Warm Yellow Suspended, Red Weak, Violet Highlights)
+    // Default: Anki (blue New, green progress, yellow Suspended, red Weak, violet Tags)
     if (dark) {
       return {
         bg: "#09090b",
@@ -417,15 +396,9 @@
         recentColor: "#38bdf8",
         overlayColor: "#a78bfa",
         suspFill: "#27200c",
-        suspStroke: "#facc15",
-        suspDot: "#facc15",
-        ramp: [
-          { bg: "#152b4d", fg: "#93c5fd", bd: "#2a5596", dot: "#60a5fa" },
-          { bg: "#0f2618", fg: "#86efac", bd: "#1a452b", dot: "#4ade80" },
-          { bg: "#143b24", fg: "#bbf7d0", bd: "#22603c", dot: "#34d399" },
-          { bg: "#1b5e38", fg: "#ecfdf5", bd: "#298250", dot: "#22c55e" },
-          { bg: "#24824d", fg: "#ffffff", bd: "#34a867", dot: "#16a34a" },
-        ],
+        suspStroke: "#d2ae3e",
+        suspDot: "#d2ae3e",
+        ramp: progressRamp("#3f74c9", "#1c6e41", "#2fae67", "#a7f7c4"),
       };
     }
     return {
@@ -444,16 +417,10 @@
       dueColor: "#ea580c",
       recentColor: "#0284c7",
       overlayColor: "#7c3aed",
-      suspFill: "#fef9c3",
-      suspStroke: "#eab308",
-      suspDot: "#eab308",
-      ramp: [
-        { bg: "#e8f2ff", fg: "#1e40af", bd: "#bfdbfe", dot: "#2563eb" },
-        { bg: "#e6f7ec", fg: "#166534", bd: "#bbf7d0", dot: "#4ade80" },
-        { bg: "#c2efd2", fg: "#14532d", bd: "#86efac", dot: "#22c55e" },
-        { bg: "#72d095", fg: "#063219", bd: "#42b870", dot: "#16a34a" },
-        { bg: "#1f7a47", fg: "#ffffff", bd: "#166534", dot: "#15803d" },
-      ],
+      suspFill: "#fef8d7",
+      suspStroke: "#dfb03a",
+      suspDot: "#dfb03a",
+      ramp: progressRamp("#90baf8", "#92dcaa", "#36a263", "#0a5c37"),
     };
   }
 
@@ -472,39 +439,87 @@
     return 3;
   }
 
-  function nodeTileStyle(node, p) {
-    if (isNodePredominantlySuspended(node)) {
-      return {
-        bg: "var(--susp-bg)",
-        fg: "var(--susp-fg)",
-        bd: "var(--susp-bd)",
-        subFg: "var(--susp-fg)",
-        isSuspended: true,
-      };
-    }
-    const step = nodeMasteryStep(node);
-    const r = p.ramp[step] || p.ramp[0];
-    return {
-      bg: r.bg,
-      fg: r.fg,
-      bd: r.bd,
-      subFg: r.fg,
-      isSuspended: false,
-    };
+  const STATE_NAMES = { new: "New", started: "Started", halfway: "Halfway", mature: "Mastered", suspended: "Suspended" };
+
+  // The one study state of a topic. It decides its color everywhere: map, grid, lists and legend
+  function nodeStudyState(node) {
+    if (isNodePredominantlySuspended(node)) return "suspended";
+    return ["new", "started", "halfway", "halfway", "mature"][nodeMasteryStep(node)];
   }
 
   function nodeHasWeak(node) {
     return (node.weak_cards || 0) > 0 || (node.leech_count || 0) > 0;
   }
 
+  // Due, weak, reviewed and tag filters color each topic by its share of such cards, in four steps from few to many
+  let filterScale; // worked out when first needed, dropped by updateChrome
+
+  function filterCount(node) {
+    if (hasActiveOverlays()) return getOverlayCount(node.id);
+    if (state.spotlight === "due") return node.due_cards || 0;
+    if (state.spotlight === "weak") return node.weak_cards || node.leech_count || 0;
+    if (state.spotlight === "recent_7d") return node.rev_7d || 0;
+    if (state.spotlight === "recent_30d") return node.rev_30d || 0;
+    return 0;
+  }
+
+  const filterShare = (node) => filterCount(node) / ((node.total || 0) + 5); // the 5 keeps tiny topics from always looking full
+
+  function getFilterScale() {
+    if (filterScale !== undefined) return filterScale;
+    const p = getPaletteSpec();
+    const [name, word, color] = hasActiveOverlays()
+      ? [getActiveOverlayLabel(), "tagged", p.overlayColor]
+      : {
+          due: ["Due cards", "due", p.dueColor],
+          weak: ["Weak cards", "weak", p.weakColor],
+          recent_7d: ["Reviewed in 7 days", "reviewed", p.recentColor],
+          recent_30d: ["Reviewed in 30 days", "reviewed", p.recentColor],
+        }[state.spotlight] || [];
+    if (!name) return (filterScale = null);
+    const shares = (state.graph?.nodes || []).map(filterShare).filter(Boolean).sort((a, b) => a - b);
+    return (filterScale = {
+      name,
+      word,
+      full: shares[Math.floor(shares.length * 0.9)] || 1, // "many" is what the top tenth of topics have
+      colors: [0.3, 0.52, 0.76, 1].map((part) => mixColor(p.bg, color, part)),
+    });
+  }
+
+  function mixColor(from, to, part) {
+    const at = (hex, i) => parseInt(hex.slice(i, i + 2), 16);
+    return "#" + [1, 3, 5].map((i) => Math.round(at(from, i) + (at(to, i) - at(from, i)) * part).toString(16).padStart(2, "0")).join("");
+  }
+
+  // 0 to 1: how full the filter's color is for this topic
+  function filterStrength(node) {
+    const scale = getFilterScale();
+    return scale ? Math.min(1, filterShare(node) / scale.full) : 0;
+  }
+
   function nodeDotColor(node, p) {
-    if (hasActiveOverlays() && getOverlayCount(node.id) > 0) return p.overlayColor;
-    if (state.spotlight === "due" && (node.due_cards || 0) > 0) return p.dueColor;
-    if (state.spotlight === "weak" && nodeHasWeak(node)) return p.weakColor;
-    if (state.spotlight === "recent_7d" && (node.rev_7d || 0) > 0) return p.recentColor;
-    if (state.spotlight === "recent_30d" && (node.rev_30d || 0) > 0) return p.recentColor;
+    const strength = filterStrength(node);
+    if (strength > 0) return filterScale.colors[Math.ceil(strength * 4) - 1];
     if (isNodePredominantlySuspended(node)) return p.suspDot;
-    return (p.ramp[nodeMasteryStep(node)] || p.ramp[0]).dot;
+    return p.ramp[nodeMasteryStep(node)].dot;
+  }
+
+  function dotHtml(node, p) {
+    if (filterStrength(node) > 0) return `<i class="lg-dot" style="background:${nodeDotColor(node, p)}"></i>`;
+    return `<i class="lg-dot c-${nodeStudyState(node)}"></i>`;
+  }
+
+  // The same four card counts, in the same colors, wherever a topic shows them
+  const CARD_KINDS = ["mature", "young", "new", "suspended"];
+
+  function cardBarHtml(node, cls) {
+    return `<div class="${cls}">${CARD_KINDS.map((k) => (node[k] > 0 ? `<i class="c-${k}" style="flex-grow:${node[k]}"></i>` : "")).join("")}</div>`;
+  }
+
+  const cardState = (card) => (CARD_KINDS.includes(card.state) ? card.state : "new");
+
+  function cardCountsHtml(node) {
+    return CARD_KINDS.map((k) => `<span><b>${(node[k] || 0).toLocaleString()}</b> <i class="lg-dot c-${k}"></i>${k}</span>`).join("");
   }
 
   function resolveEffectiveDark() {
@@ -535,6 +550,14 @@
       el.classList.toggle("atlas-cb", isCb);
     }
 
+    // The state colors live in getPaletteSpec only: the page gets them from there, so nothing can drift apart
+    const p = getPaletteSpec();
+    const paint = {
+      new: p.ramp[0].dot, started: p.ramp[1].dot, halfway: p.ramp[2].dot, mature: p.ramp[4].dot,
+      suspended: p.suspStroke, "suspended-fill": p.suspFill,
+    };
+    for (const [name, color] of Object.entries(paint)) document.body.style.setProperty(`--c-${name}`, color);
+
     for (const btn of elThemeOpts) {
       const active = btn.dataset.theme === state.theme;
       btn.classList.toggle("active", active);
@@ -542,6 +565,10 @@
     }
     for (const btn of elPalOpts) {
       const active = btn.dataset.palette === pal;
+      const { ramp, suspStroke } = getPaletteSpec(btn.dataset.palette);
+      btn.querySelector(".pal-swatches").innerHTML = [ramp[0].dot, ramp[2].dot, ramp[4].dot, suspStroke]
+        .map((c) => `<i style="background:${c}"></i>`)
+        .join("");
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", active ? "true" : "false");
     }
@@ -599,11 +626,6 @@
 
   function showNodeHoverCard(node, clientX, clientY, actionHint) {
     hideUiTip();
-    const tot = Math.max(1, node.total || 0);
-    const wMat = ((node.mature || 0) / tot) * 100;
-    const wYng = ((node.young || 0) / tot) * 100;
-    const wNew = ((node.new || 0) / tot) * 100;
-    const wSusp = ((node.suspended || 0) / tot) * 100;
     const trail = (node.path || []).slice(0, -1).join(" › ");
     const ovCnt = hasActiveOverlays() ? getOverlayCount(node.id) : 0;
     const weakCnt = node.weak_cards || 0;
@@ -621,17 +643,9 @@
     elHoverTip.innerHTML = `
       <div class="ht-title">${escHtml(node.label)}</div>
       <div class="ht-path">${escHtml(trail || (node.query_kind === "deck" ? "Top Deck" : "Subject"))} &middot; ${fmtPct(node.learned_pct)} learned (${(node.total || 0).toLocaleString()} ${plural(node.total || 0, "card")})</div>
-      <div class="ht-bar">
-        <div class="seg-mature" style="width:${wMat.toFixed(1)}%"></div>
-        <div class="seg-young" style="width:${wYng.toFixed(1)}%"></div>
-        <div class="seg-new" style="width:${wNew.toFixed(1)}%"></div>
-        <div class="seg-susp" style="width:${wSusp.toFixed(1)}%"></div>
-      </div>
+      ${cardBarHtml(node, "card-bar")}
       <div class="ht-grid">
-        <span><b>${(node.mature || 0).toLocaleString()}</b> mature</span>
-        <span><b>${(node.young || 0).toLocaleString()}</b> young</span>
-        <span><b>${(node.new || 0).toLocaleString()}</b> new</span>
-        <span><b>${(node.suspended || 0).toLocaleString()}</b> suspended</span>
+        ${cardCountsHtml(node)}
         ${extraLines.join("")}
       </div>
       <div class="ht-hint">${escHtml(actionHint)}</div>
@@ -1028,17 +1042,9 @@
     updateChrome();
   }
 
-  // --- Filtering (exact 1-to-1 partition matching visual mastery ramp & chips) ---
+  // --- Filtering ---
   function nodeMatchesStateChip(node) {
-    if (!state.stateFilter) return true;
-    const isSusp = isNodePredominantlySuspended(node);
-    if (state.stateFilter === "suspended") return isSusp;
-    if (isSusp) return false;
-    const step = nodeMasteryStep(node);
-    if (state.stateFilter === "new") return step === 0;
-    if (state.stateFilter === "mature") return step === 4;
-    if (state.stateFilter === "progress") return step >= 1 && step <= 3;
-    return true;
+    return !state.stateFilter || nodeStudyState(node) === state.stateFilter;
   }
 
   function nodeMatchesSpotlight(node) {
@@ -1071,10 +1077,6 @@
     const out = { self: nodeMatchesFilter(node), inside, topics };
     memo.set(node.id, out);
     return out;
-  }
-
-  function stateFilterLabel() {
-    return { mature: "mastered", progress: "in progress", new: "new", suspended: "suspended" }[state.stateFilter] || "";
   }
 
   function hasAnyActiveFilter() {
@@ -1132,12 +1134,11 @@
         .filter((n) => n.level === 1)
         .sort((a, b) => b.total - a.total);
       if (!l1s.length) {
-        elDockList.innerHTML = `<div style="padding:12px;color:var(--text-soft);font-size:12px;">No mapped topics in this deck.</div>`;
+        elDockList.innerHTML = `<div class="list-empty">No mapped topics in this deck.</div>`;
         return;
       }
       elDockList.innerHTML = l1s
         .map((n) => {
-          const col = nodeDotColor(n, p);
           let metric = fmtPct(n.learned_pct);
           if (hasActiveOverlays()) metric = String(getOverlayCount(n.id));
           else if (state.spotlight === "due") metric = String(n.due_cards || 0);
@@ -1151,10 +1152,10 @@
           const duePart = (n.due_cards || 0) > 0 ? `, ${n.due_cards} due today` : "";
           const tip = `${n.label}: ${n.total.toLocaleString()} cards (${fmtPct(n.learned_pct)} learned, ${n.suspended.toLocaleString()} suspended${duePart}). Click to inspect.`;
           return `
-            <div class="subj-row ${active ? "active" : ""}">
+            <div class="subj-row wrap-name ${active ? "active" : ""}">
               <button class="subj-item" data-jump="${escHtml(n.id)}" data-tip="${escHtml(tip)}">
                 <span class="subj-left">
-                  <i class="lg-dot" style="background:${col}"></i>
+                  ${dotHtml(n, p)}
                   <span class="subj-name">${escHtml(n.label)}</span>
                 </span>
                 <span class="subj-pct">${escHtml(metric)}</span>
@@ -1186,7 +1187,7 @@
               m = `${ovCnt} · ${n.weak_cards} weak`;
             } else if (state.spotlight === "gaps" && n.suspended > 0) {
               q = getActiveOverlayQuery(n.queries.suspended);
-              m = `${ovCnt} · ${n.suspended} susp`;
+              m = `${ovCnt} · ${n.suspended} suspended`;
             }
             return { node: n, metric: m, query: q };
           });
@@ -1219,7 +1220,7 @@
           .slice(0, 45)
           .map((n) => ({
             node: n,
-            metric: `${n[key]} rev`,
+            metric: `${n[key]} reviewed`,
             query: n.queries.all,
           }));
       } else {
@@ -1230,28 +1231,27 @@
           .slice(0, 45)
           .map((n) => ({
             node: n,
-            metric: `${n.suspended} susp`,
+            metric: `${n.suspended} suspended`,
             query: n.queries.suspended,
           }));
       }
 
       if (!rows.length) {
-        elDockList.innerHTML = `<div style="padding:12px;color:var(--text-soft);font-size:12px;">${escHtml(emptyMsg)}</div>`;
+        elDockList.innerHTML = `<div class="list-empty">${escHtml(emptyMsg)}</div>`;
       } else {
         elDockList.innerHTML = rows
           .map(({ node, metric, query }) => {
-            const col = nodeDotColor(node, p);
             const parent = (node.path || [])[0] || "";
             const active = state.selectedNodeId === node.id;
             return `
               <div class="subj-row wrap-name ${active ? "active" : ""}">
                 <button class="subj-item" data-jump="${escHtml(node.id)}" data-tip="${escHtml(node.label)} (${escHtml(parent)}) — ${fmtPct(node.learned_pct)} learned, ${node.suspended} suspended. Click to open in Atlas.">
-                  <span class="subj-left" style="flex-direction:column;align-items:flex-start;gap:1px;">
-                    <span style="display:flex;align-items:center;gap:6px;width:100%;">
-                      <i class="lg-dot" style="background:${col}"></i>
+                  <span class="subj-stack">
+                    <span class="subj-left">
+                      ${dotHtml(node, p)}
                       <span class="subj-name">${escHtml(node.label)}</span>
                     </span>
-                    <span class="subj-sub" style="padding-left:15px">${escHtml([parent, metric].filter(Boolean).join(" · "))}</span>
+                    <span class="subj-sub">${escHtml([parent, metric].filter(Boolean).join(" · "))}</span>
                   </span>
                 </button>
                 <button class="dock-mini-btn" data-browser="${escHtml(query)}" data-tip="Open these exact cards directly in Anki Browser.">&#8599;</button>
@@ -1306,25 +1306,60 @@
     });
   }
 
-  function gridBadgeInfo(node) {
-    if (hasActiveOverlays()) {
-      const ov = getOverlayCount(node.id);
-      return ov > 0 ? { text: `${ov} tagged`, cls: "pill-overlay" } : null;
+  // What a grid card or row says about a topic: how much is learned, or how much of the active filter it has
+  function gridMetric(node) {
+    const scale = getFilterScale();
+    if (scale) {
+      const n = filterCount(node);
+      return { num: n.toLocaleString(), text: `${n.toLocaleString()} ${scale.word}`, fill: filterStrength(node) };
     }
-    if (state.spotlight === "due") {
-      return (node.due_cards || 0) > 0 ? { text: `${node.due_cards} due`, cls: "pill-due" } : null;
+    if (state.spotlight === "gaps") {
+      const n = node.suspended || 0;
+      return { num: n.toLocaleString(), text: `${n.toLocaleString()} suspended`, fill: n / Math.max(1, node.total), suspended: true };
     }
-    if (state.spotlight === "weak") {
-      return node.weak_cards > 0 ? { text: `${node.weak_cards} weak`, cls: "pill-weak" } : null;
+    return { num: fmtPct(node.learned_pct), text: "", fill: node.learned_pct || 0 };
+  }
+
+  const GRID_ROWS = 8;
+
+  // One subject or topic: its progress, then its own topics as rows. The colored part of a row is how far along it is
+  function gridCardHtml(node, p, look) {
+    const metric = gridMetric(node);
+    const found = state.stateFilter ? look.matches(node) : 0;
+    const pill = found ? `${found} ${STATE_NAMES[state.stateFilter].toLowerCase()} ${plural(found, "topic")}` : metric.text;
+    const facts = [`${node.total.toLocaleString()} ${plural(node.total, "card")}`];
+    if (pill) facts.push(`${fmtPct(node.learned_pct)} learned`);
+    else if (node.suspended > 0) facts.push(`${node.suspended.toLocaleString()} suspended`);
+    const faded = look.isFaded(node);
+    const marks = (n) => `${state.searchHighlightIds?.has(n.id) ? "search-hit" : ""} ${state.selectedNodeId === n.id ? "active" : ""}`;
+
+    const topics = sortNodesForStudy((node.children || []).map((id) => state.nodesById.get(id)).filter(Boolean));
+    if (hasAnyActiveFilter()) topics.sort((a, b) => look.isFaded(a) - look.isFaded(b)); // matches first
+    const shown = topics.length > GRID_ROWS ? topics.slice(0, GRID_ROWS - 1) : topics;
+    const rows = shown.map((ch) => {
+      const m = gridMetric(ch);
+      const tint = m.suspended ? p.suspStroke : nodeDotColor(ch, p);
+      const studied = m.text ? "" : nodeStudyState(ch); // no filter on: the row shows progress
+      const fill = studied === "suspended" ? 0 : m.fill * 100;
+      return `<button class="grid-mini-tile ${!faded && look.isFaded(ch) ? "dimmed" : ""} ${studied === "mature" ? "mastered" : ""} ${marks(ch)}" data-grid-jump="${escHtml(ch.id)}" data-hover-node="${escHtml(ch.id)}" style="--fill:${fill.toFixed(1)}%;--tint:${tint}">${dotHtml(ch, p)}<span class="mini-name">${escHtml(ch.label)}</span><span class="mini-num">${(state.stateFilter && (ch.children || []).length && look.matches(ch)) || escHtml(m.num)}</span></button>`;
+    });
+    if (topics.length > shown.length) {
+      rows.push(`<button class="grid-more" data-grid-jump="${escHtml(node.id)}">${topics.length - shown.length} more topics</button>`);
     }
-    if (state.spotlight === "recent_7d") {
-      return node.rev_7d > 0 ? { text: `${node.rev_7d} rev`, cls: "pill-recent" } : null;
-    }
-    if (state.spotlight === "recent_30d") {
-      return node.rev_30d > 0 ? { text: `${node.rev_30d} rev`, cls: "pill-recent" } : null;
-    }
-    if (node.suspended > 0) return { text: `${node.suspended} susp`, cls: "pill-susp" };
-    return null;
+    const id = escHtml(node.id);
+    const open = node.level === 1 ? `class="grid-subj-head" data-grid-drill="${id}"` : `class="grid-subj-head grid-tile" data-grid-jump="${id}"`;
+    return `
+      <div class="grid-subj-card ${faded ? "dimmed" : ""} ${marks(node)}">
+        <button ${open} data-hover-node="${id}">
+          <div class="grid-subj-title-row">
+            <span class="grid-subj-name">${escHtml(node.label)}</span>
+            ${pill ? `<span class="grid-tile-pill">${escHtml(pill)}</span>` : `<span class="grid-subj-pct">${escHtml(metric.num)}</span>`}
+          </div>
+          ${cardBarHtml(node, "card-bar")}
+          <div class="grid-subj-facts">${facts.join(" &middot; ")}</div>
+        </button>
+        ${rows.length ? `<div class="grid-mini-tiles">${rows.join("")}</div>` : ""}
+      </div>`;
   }
 
   function gridSortSelectHtml() {
@@ -1362,17 +1397,24 @@
       const got = gridMatches(n, matchMemo);
       return !got.self && got.inside === 0;
     };
-    const badgeFor = (n) => {
-      if (!state.stateFilter) return gridBadgeInfo(n);
-      const { topics } = gridMatches(n, matchMemo);
-      return topics > 0 ? { text: `${topics} ${stateFilterLabel()} ${plural(topics, "topic")}`, cls: "pill-recent" } : null;
-    };
+    const look = { isFaded, matches: (n) => gridMatches(n, matchMemo).topics };
     const searchHits = state.searchHighlightIds;
     const rootId = state.gridRootId || state.isolatedRootId || null;
     const rootNode = rootId && state.nodesById.has(rootId) ? state.nodesById.get(rootId) : null;
     const rootKey = rootNode ? rootNode.id : "";
-    const shouldResetScroll = state.lastGridRootKey !== rootKey;
+    const lastRootKey = state.lastGridRootKey;
+    const changedLevel = lastRootKey !== rootKey;
     state.lastGridRootKey = rootKey;
+    // Going down a level the new cards rise in, going up they come from above. Other redraws stay still
+    const lastRoot = state.nodesById.get(lastRootKey);
+    const levels = (n) => (n ? n.level : 0);
+    elGridView.dataset.move = !changedLevel || lastRootKey === "__init__" ? "" : levels(rootNode) < levels(lastRoot) ? "up" : "down";
+    const filterKey = [state.stateFilter, state.spotlight, ...state.activeOverlayIds, searchHits?.size].join("|");
+    elGridView.classList.toggle("new-filter", filterActive && filterKey !== state.lastGridFilterKey);
+    state.lastGridFilterKey = filterKey;
+    const clearBtn = filterActive
+      ? `<button class="neighbor-pill" id="grid-clear-filters" data-tip="Show all topics again.">Clear Filters</button>`
+      : "";
 
     if (!rootNode) {
       const l1s = sortNodesForStudy(state.graph.nodes.filter((n) => n.level === 1));
@@ -1381,11 +1423,11 @@
       let html = `
         <div class="grid-crumb-bar">
           <div class="grid-crumbs">
-            <span>${heading} (${l1s.length})</span>
-            ${searchHits ? `<span class="grid-tile-pill pill-recent">Search Highlight Active</span>` : ""}
+            <span class="grid-heading">${heading}</span>
+            <span class="grid-count">${l1s.length}</span>
           </div>
           <div class="grid-bar-actions">
-            ${filterActive ? `<button class="neighbor-pill" id="grid-clear-filters" data-tip="Clear all active filters, tag highlights, legend filters, and search highlights.">Clear Filters</button>` : ""}
+            ${clearBtn}
             ${l1s.length > 1 ? gridSortSelectHtml() : ""}
           </div>
         </div>
@@ -1398,53 +1440,7 @@
         return;
       }
 
-      html += `<div class="grid-subjects">`;
-      for (const n of l1s) {
-        const tot = Math.max(1, n.total);
-        const wMat = (n.mature / tot) * 100;
-        const wYng = (n.young / tot) * 100;
-        const wNew = (n.new / tot) * 100;
-        const wSusp = (n.suspended / tot) * 100;
-        const badge = badgeFor(n);
-        const dimCard = isFaded(n);
-        const hitCard = searchHits && searchHits.has(n.id);
-        const ovHitCard = hasActiveOverlays() && getOverlayCount(n.id) > 0;
-        const activeCard = state.selectedNodeId === n.id;
-
-        const children = sortNodesForStudy((n.children || []).map((id) => state.nodesById.get(id)).filter(Boolean)).slice(0, 12);
-        let tilesHtml = "";
-        for (const ch of children) {
-          const ts = nodeTileStyle(ch, p);
-          const grow = Math.max(1, Math.round(Math.sqrt(ch.total || 1)));
-          const dimTile = !dimCard && isFaded(ch);
-          const hitTile = searchHits && searchHits.has(ch.id);
-          const ovHit = hasActiveOverlays() && getOverlayCount(ch.id) > 0;
-          const weakDot = state.spotlight === "weak" && nodeHasWeak(ch);
-          const dueDot = state.spotlight === "due" && (ch.due_cards || 0) > 0;
-          tilesHtml += `<button class="grid-mini-tile ${ts.isSuspended ? "is-suspended" : ""} ${weakDot ? "has-weak-dot" : ""} ${dueDot ? "has-due-dot" : ""} ${ovHit ? "ov-hit" : ""} ${dimTile ? "dimmed" : ""} ${hitTile ? "search-hit" : ""}" data-grid-jump="${escHtml(ch.id)}" data-hover-node="${escHtml(ch.id)}" style="background-color:${ts.bg};color:${ts.fg};border-color:${ts.bd};flex-grow:${grow}">${escHtml(ch.label)}</button>`;
-        }
-
-        html += `
-          <div class="grid-subj-card ${ovHitCard ? "ov-hit" : ""} ${dimCard ? "dimmed" : ""} ${hitCard ? "search-hit" : ""} ${activeCard ? "active" : ""}">
-            <button class="grid-subj-head" data-grid-drill="${escHtml(n.id)}" data-hover-node="${escHtml(n.id)}">
-              <div class="grid-subj-title-row">
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(n.label)}</span>
-                ${badge ? `<span class="grid-tile-pill ${badge.cls}">${escHtml(badge.text)}</span>` : `<span class="grid-subj-pct">${fmtPct(n.learned_pct)}</span>`}
-              </div>
-              <div class="compact-counts" style="margin:0">${n.total.toLocaleString()} ${plural(n.total, "card")} &middot; ${fmtPct(n.learned_pct)} learned</div>
-              <div class="drill-bar" style="margin-top:2px">
-                <div class="seg-mature" style="width:${wMat.toFixed(1)}%"></div>
-                <div class="seg-young" style="width:${wYng.toFixed(1)}%"></div>
-                <div class="seg-new" style="width:${wNew.toFixed(1)}%"></div>
-                <div class="seg-susp" style="width:${wSusp.toFixed(1)}%"></div>
-              </div>
-            </button>
-            ${tilesHtml ? `<div class="grid-mini-tiles">${tilesHtml}</div>` : ""}
-          </div>
-        `;
-      }
-      html += `</div>`;
-      elGridView.innerHTML = html;
+      elGridView.innerHTML = `${html}<div class="grid-subjects">${l1s.map((n) => gridCardHtml(n, p, look)).join("")}</div>`;
     } else {
       const ancestors = [];
       let curP = rootNode.parent_id;
@@ -1458,47 +1454,27 @@
       for (const anc of ancestors) {
         crumbHtml += `<span class="crumb-sep">&rsaquo;</span><button class="crumb-btn" data-grid-drill="${escHtml(anc.id)}">${escHtml(anc.label)}</button>`;
       }
-      crumbHtml += `<span class="crumb-sep">&rsaquo;</span><span>${escHtml(rootNode.label)}</span>`;
+      crumbHtml += `<span class="crumb-sep">&rsaquo;</span><span class="grid-heading">${escHtml(rootNode.label)}</span>`;
 
       const children = sortNodesForStudy((rootNode.children || []).map((id) => state.nodesById.get(id)).filter(Boolean));
-      let tilesHtml = "";
-      for (const ch of children) {
-        const ts = nodeTileStyle(ch, p);
-        const basis = Math.max(158, Math.min(340, 134 + Math.round(Math.sqrt(ch.total || 1) * 7.5)));
-        const badge = badgeFor(ch);
-        const dimTile = isFaded(ch);
-        const hitTile = searchHits && searchHits.has(ch.id);
-        const ovHit = hasActiveOverlays() && getOverlayCount(ch.id) > 0;
-        const activeTile = state.selectedNodeId === ch.id;
-        const hasKids = (ch.children || []).length > 0;
-        const pillHtml = badge
-          ? `<span class="grid-tile-pill ${badge.cls}">${escHtml(badge.text)}</span>`
-          : "";
-        tilesHtml += `
-          <button class="grid-tile ${ts.isSuspended ? "is-suspended" : ""} ${ovHit ? "ov-hit" : ""} ${dimTile ? "dimmed" : ""} ${hitTile ? "search-hit" : ""} ${activeTile ? "active" : ""}" data-grid-jump="${escHtml(ch.id)}" data-hover-node="${escHtml(ch.id)}" style="background-color:${ts.bg};color:${ts.fg};border-color:${ts.bd};flex-basis:${basis}px">
-            <div class="grid-tile-title">${escHtml(ch.label)}${hasKids ? " &rsaquo;" : ""}</div>
-            <div class="grid-tile-meta" style="color:${ts.subFg};opacity:0.9">
-              <span>${fmtPct(ch.learned_pct)} &middot; ${ch.total.toLocaleString()} ${plural(ch.total, "card")}</span>
-              ${pillHtml}
-            </div>
-          </button>
-        `;
-      }
+      if (filterActive) children.sort((a, b) => isFaded(a) - isFaded(b));
 
       elGridView.innerHTML = `
         <div class="grid-crumb-bar">
           <div class="grid-crumbs">${crumbHtml}</div>
           <div class="grid-bar-actions">
-            ${filterActive ? `<button class="neighbor-pill" id="grid-clear-filters" data-tip="Clear all active filters, tag highlights, legend filters, and search highlights.">Clear Filters</button>` : ""}
+            ${clearBtn}
             ${children.length > 1 ? gridSortSelectHtml() : ""}
             <button class="neighbor-pill" id="grid-open-2d" data-tip="Switch to the 2D Topic Map centered on ${escHtml(rootNode.label)} to inspect its Shared-Card Bridges.">View in 2D Map</button>
           </div>
         </div>
-        <div class="grid-tiles">${tilesHtml || `<div class="grid-empty">No deeper subtopics inside this topic. Check the right panel for Level 4+ tags and sample cards.</div>`}</div>
+        ${children.length
+          ? `<div class="grid-subjects">${children.map((ch) => gridCardHtml(ch, p, look)).join("")}</div>`
+          : `<div class="grid-empty">No deeper subtopics inside this topic. Check the right panel for Level 4+ tags and sample cards.</div>`}
       `;
     }
 
-    if (shouldResetScroll) elGridView.scrollTop = 0;
+    if (changedLevel) elGridView.scrollTop = 0;
 
     elGridView.querySelector("#grid-sort")?.addEventListener("change", (e) => {
       state.gridSort = e.target.value || "smart";
@@ -1589,10 +1565,18 @@
       elFocusBanner.classList.add("hidden");
     }
 
+    filterScale = undefined;
+    const scale = getFilterScale();
     for (const chip of elStateChips) {
-      const s = chip.dataset.state;
-      chip.classList.toggle("active", state.stateFilter === s);
-      chip.classList.toggle("dimmed", Boolean(state.stateFilter && state.stateFilter !== s));
+      const active = state.stateFilter === chip.dataset.state;
+      chip.classList.toggle("active", active);
+      chip.classList.toggle("hidden", Boolean(scale) && !active);
+      chip.setAttribute("aria-pressed", String(active));
+    }
+    elLegendScale.classList.toggle("hidden", !scale);
+    if (scale) {
+      elLegendScale.setAttribute("data-tip", "The stronger the color, the more of these cards a topic has for its size.");
+      elLegendScale.innerHTML = `<b>${escHtml(scale.name)}</b><span>Few</span>${scale.colors.map((c) => `<i class="lg-dot" style="background:${c}"></i>`).join("")}<span>Many</span>`;
     }
 
     for (const btn of elViewBtns) {
@@ -1616,12 +1600,6 @@
     if (state.graph) {
       const sum = state.graph.summary;
       const topicCount = state.graph.nodes.length;
-      const hint =
-        state.viewMode === "grid"
-          ? "Click to drill down · Esc steps back · Hatched = suspended"
-          : state.viewMode === "3d"
-          ? "Hover any topic to reveal bridges · Drag to orbit · Scroll to zoom"
-          : "Hover any topic to reveal bridges · Drag to pan · Scroll to zoom";
       let statusPrefix = `${topicCount.toLocaleString()} ${plural(topicCount, "topic")} · ${sum.total_cards.toLocaleString()} ${plural(sum.total_cards, "card")} · ${fmtPct(sum.learned_pct)} learned`;
 
       const ovs = getActiveOverlays();
@@ -1660,7 +1638,7 @@
         unmappedHtml = ` <span>&middot;</span> <button type="button" class="hud-unmapped-link" id="hud-unmapped-btn" data-tip="Cards in this deck that don't carry a matching topic tag. Click to inspect them in Anki Browser.">${uCnt.toLocaleString()} untagged ${plural(uCnt, "card")} &#8599;</button>`;
       }
 
-      elHudStats.innerHTML = `<span>${escHtml(statusPrefix)}</span>${clearHtml}${unmappedHtml}<span class="hud-hint-text"> &middot; ${escHtml(hint)}</span>`;
+      elHudStats.innerHTML = `<span>${escHtml(statusPrefix)}</span>${clearHtml}${unmappedHtml}`;
       elHudStats.querySelector("#hud-clear-filters")?.addEventListener("click", clearAllFilters);
       elHudStats.querySelector("#hud-unmapped-btn")?.addEventListener("click", () => {
         sendCmd("atlas:browser:" + sum.unmapped_query);
@@ -2226,19 +2204,6 @@
       ctx.lineWidth = isSel ? 2.2 : isHov ? 1.6 : 0.9;
       ctx.stroke();
 
-      // Corner indicator pip for Weak / Due filters
-      if (state.spotlight === "weak" && nodeHasWeak(node) && alpha > 0.5) {
-        ctx.beginPath();
-        ctx.arc(sx + drawR * 0.72, sy - drawR * 0.72, Math.max(2.2, drawR * 0.28), 0, Math.PI * 2);
-        ctx.fillStyle = p.weakColor;
-        ctx.fill();
-      } else if (state.spotlight === "due" && (node.due_cards || 0) > 0 && alpha > 0.5) {
-        ctx.beginPath();
-        ctx.arc(sx + drawR * 0.72, sy - drawR * 0.72, Math.max(2.2, drawR * 0.28), 0, Math.PI * 2);
-        ctx.fillStyle = p.dueColor;
-        ctx.fill();
-      }
-
       ctx.restore();
     }
 
@@ -2630,6 +2595,8 @@
     practice: { name: "Practice", line: "Extra practice. Your answers don't change any due dates." },
   };
 
+  const DECK_MAX = 9999; // same as MAX_CARDS in session.py
+
   function deckSum(kinds, slots) {
     const c = state.deckCounts.get(state.deckTarget?.query);
     if (!c) return 0;
@@ -2650,7 +2617,7 @@
     if (!t || !m) return 0;
     const n = state.deckCounts.has(t.query) ? deckScopeCount(m.scope) : t.guess;
     const lim = parseInt(m.limit, 10);
-    return lim > 0 ? Math.min(lim, n) : n;
+    return Math.min(lim > 0 ? lim : DECK_MAX, n);
   }
 
   function setDeckTarget(target) {
@@ -2658,15 +2625,19 @@
     if (!state.deckMenu || state.deckMenu.key !== target.key) {
       state.deckMenu = { key: target.key, open: false, scope: target.scope || "all", susp: Boolean(target.allSuspended), suspSet: false, hy: false, limit: "" };
     }
-    if (state.deckCounts.has(target.query)) tickSuspendedIfOnlyChoice();
+    if (!state.deckMenu.suspSet) state.deckMenu.susp = Boolean(target.allSuspended);
+    if (state.deckCounts.has(target.query)) settleDeckTicks();
     else sendCmd("atlas:deck_counts:" + JSON.stringify({ key: target.query, query: target.query }));
   }
 
-  function tickSuspendedIfOnlyChoice() {
+  // Ticks the user can't see or didn't set must follow the cards: they may have changed in Anki since
+  function settleDeckTicks() {
     const m = state.deckMenu;
     const every = ["due", "new", "later"];
     const c = state.deckCounts.get(state.deckTarget?.query);
-    if (m && c && !m.suspSet && !c.buried && !c.held && deckSum(every, [0]) === 0 && deckSum(every, [2]) > 0) m.susp = true;
+    if (!m || !c) return;
+    if (deckSum(every, [1, 3]) === 0) m.hy = false;
+    if (!m.suspSet) m.susp = !c.buried && !c.held && deckSum(every, [0]) === 0 && deckSum(every, [2]) > 0;
   }
 
   function deckButtonHtml(second) {
@@ -2865,7 +2836,7 @@
     if (!key || !counts) return;
     state.deckCounts.set(key, counts);
     if (state.deckTarget && state.deckTarget.query === key) {
-      tickSuspendedIfOnlyChoice();
+      settleDeckTicks();
       syncDeckUi();
     }
   };
@@ -2965,8 +2936,7 @@
       elInsCrumb.innerHTML =
         ancestors
           .map((anc) => `<button class="crumb-btn" data-jump="${escHtml(anc.id)}">${escHtml(anc.label)}</button>`)
-          .join(`<span class="crumb-sep">&rsaquo;</span>`) +
-        `<span class="crumb-sep">&rsaquo;</span><span>${escHtml(node.label)}</span>`;
+          .join(`<span class="crumb-sep">&rsaquo;</span>`);
       for (const btn of elInsCrumb.querySelectorAll("[data-jump]")) {
         btn.addEventListener("click", () => flyToNode(btn.getAttribute("data-jump")));
       }
@@ -2975,26 +2945,13 @@
       elInsCrumb.textContent = taxMode === "step_subjects" ? "Subject" : "Top Topic";
     }
 
-    const tot = Math.max(1, node.total);
-    const pMat = (node.mature / tot) * 100;
-    const pYng = (node.young / tot) * 100;
-    const pNew = (node.new / tot) * 100;
-    const pSusp = (node.suspended / tot) * 100;
-
     let html = `
       <div class="headline-row">
         <span class="headline-pct">${fmtPct(node.learned_pct)} learned</span>
         <span class="headline-sub">${node.total.toLocaleString()} ${plural(node.total, "card")}</span>
       </div>
-      <div class="stack-bar" data-tip="Card breakdown: ${node.mature} mature, ${node.young} young, ${node.new} new, ${node.suspended} suspended.">
-        <div class="seg-mature" style="width:${pMat.toFixed(1)}%"></div>
-        <div class="seg-young" style="width:${pYng.toFixed(1)}%"></div>
-        <div class="seg-new" style="width:${pNew.toFixed(1)}%"></div>
-        <div class="seg-susp" style="width:${pSusp.toFixed(1)}%"></div>
-      </div>
-      <div class="compact-counts">
-        ${node.mature.toLocaleString()} mature &middot; ${node.young.toLocaleString()} young &middot; ${node.new.toLocaleString()} new &middot; ${node.suspended.toLocaleString()} suspended
-      </div>
+      ${cardBarHtml(node, "stack-bar")}
+      <div class="compact-counts">${cardCountsHtml(node)}</div>
     `;
 
     const cachedDetails = state.nodeDetailsCache.get(node.id) || null;
@@ -3128,59 +3085,20 @@
       `;
     }
 
-    const renderDrillRow = (ch, subLabel, browserQuery) => {
-      const chCol = nodeDotColor(ch, p);
-      const cTot = Math.max(1, ch.total);
-      const wMat = (ch.mature / cTot) * 100;
-      const wYng = (ch.young / cTot) * 100;
-      const wNew = (ch.new / cTot) * 100;
-      const wSusp = (ch.suspended / cTot) * 100;
-      let badgeCls = "drill-badge ok";
-      let badgeTxt = `${fmtPct(ch.learned_pct)}`;
-      const chOv = hasActiveOverlays() ? getOverlayCount(ch.id) : 0;
-      if (hasActiveOverlays() && chOv > 0) {
-        badgeCls = "drill-badge";
-        badgeTxt = `${chOv} tagged`;
-      } else if (state.spotlight === "due" && (ch.due_cards || 0) > 0) {
-        badgeCls = "drill-badge due";
-        badgeTxt = `${ch.due_cards} due`;
-      } else if (state.spotlight === "weak" && (ch.weak_cards || 0) > 0) {
-        badgeCls = "drill-badge weak";
-        badgeTxt = `${ch.weak_cards} weak`;
-      } else if (state.spotlight === "recent_7d" && (ch.rev_7d || 0) > 0) {
-        badgeCls = "drill-badge ok";
-        badgeTxt = `${ch.rev_7d} rev`;
-      } else if (state.spotlight === "recent_30d" && (ch.rev_30d || 0) > 0) {
-        badgeCls = "drill-badge ok";
-        badgeTxt = `${ch.rev_30d} rev`;
-      } else if (ch.suspended > 0) {
-        badgeCls = "drill-badge";
-        badgeTxt = `${ch.suspended} susp`;
-      } else if (ch.weak_cards > 0) {
-        badgeCls = "drill-badge weak";
-        badgeTxt = `${ch.weak_cards} weak`;
-      }
-      const qOpen = browserQuery || (ch.suspended > 0 ? ch.queries.suspended : ch.queries.all);
-      const qTip = `Open matching cards from ${ch.label} in Anki Browser.`;
+    const renderDrillRow = (ch, facts, browserQuery) => {
+      const m = gridMetric(ch);
       return `
         <div class="drill-row">
           <button class="neighbor-jump" data-drill="${escHtml(ch.id)}">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-              <span class="neighbor-name" style="display:flex;align-items:center;gap:6px;min-width:0">
-                <i class="lg-dot" style="background:${chCol};flex-shrink:0"></i>
-                <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(ch.label)}</span>
-              </span>
-              <span class="${badgeCls}">${escHtml(badgeTxt)}</span>
+            <div class="drill-title">
+              ${dotHtml(ch, p)}
+              <span class="neighbor-name">${escHtml(ch.label)}</span>
+              <span class="drill-badge">${escHtml(m.text || m.num)}</span>
             </div>
-            ${subLabel ? `<div class="neighbor-meta">${escHtml(subLabel)}</div>` : ""}
-            <div class="drill-bar">
-              <div class="seg-mature" style="width:${wMat.toFixed(1)}%"></div>
-              <div class="seg-young" style="width:${wYng.toFixed(1)}%"></div>
-              <div class="seg-new" style="width:${wNew.toFixed(1)}%"></div>
-              <div class="seg-susp" style="width:${wSusp.toFixed(1)}%"></div>
-            </div>
+            <div class="neighbor-meta">${escHtml(facts)}</div>
+            ${cardBarHtml(ch, "card-bar")}
           </button>
-          <button class="neighbor-pill" data-browser="${escHtml(qOpen)}" data-tip="${escHtml(qTip)}">&#8599;</button>
+          <button class="neighbor-pill" data-browser="${escHtml(browserQuery)}" data-tip="${escHtml(`Open matching cards from ${ch.label} in Anki Browser.`)}">&#8599;</button>
         </div>
       `;
     };
@@ -3199,7 +3117,8 @@
       html += `<div class="neighbor-list">`;
       for (const ch of sortedChildren) {
         const kidCount = (ch.children || []).length;
-        const metaParts = [`${ch.total.toLocaleString()} ${plural(ch.total, "card")}`, `${fmtPct(ch.learned_pct)} learned`];
+        const metaParts = [`${ch.total.toLocaleString()} ${plural(ch.total, "card")}`];
+        if (ch.suspended > 0) metaParts.push(`${ch.suspended.toLocaleString()} suspended`);
         if (kidCount > 0) metaParts.push(`${kidCount} ${plural(kidCount, "topic")}`);
         let rowQ = ch.suspended > 0 ? ch.queries.suspended : ch.queries.all;
         if (hasActiveOverlays() && getOverlayCount(ch.id) > 0) {
@@ -3399,19 +3318,17 @@
     if (cachedDetails.subtags && cachedDetails.subtags.length > 0) {
       html += `<div class="section-hdr">Specific Tags Inside (${cachedDetails.subtags.length})</div><div class="neighbor-list">`;
       for (const st of cachedDetails.subtags) {
-        const stCol = nodeDotColor(st, p);
-        const badge = st.suspended > 0 ? `${st.suspended} susp` : `${fmtPct(st.learned_pct)}`;
+        const facts = [`${st.total.toLocaleString()} ${plural(st.total, "card")}`];
+        if (st.suspended > 0) facts.push(`${st.suspended.toLocaleString()} suspended`);
         html += `
           <div class="drill-row">
-            <div style="min-width:0;flex:1">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                <span class="neighbor-name" style="display:flex;align-items:center;gap:6px;min-width:0">
-                  <i class="lg-dot" style="background:${stCol};flex-shrink:0"></i>
-                  <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(st.label)}</span>
-                </span>
-                <span class="drill-badge ${st.suspended > 0 ? "" : "ok"}">${escHtml(badge)}</span>
+            <div class="neighbor-jump still">
+              <div class="drill-title">
+                ${dotHtml(st, p)}
+                <span class="neighbor-name">${escHtml(st.label)}</span>
+                <span class="drill-badge">${fmtPct(st.learned_pct)}</span>
               </div>
-              <div class="neighbor-meta">${st.total.toLocaleString()} ${plural(st.total, "card")} &middot; ${fmtPct(st.learned_pct)} learned</div>
+              <div class="neighbor-meta">${facts.join(" &middot; ")}</div>
             </div>
             <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open cards tagged ${escHtml(st.label)} in Anki Browser.">&#8599;</button>
           </div>
@@ -3426,10 +3343,9 @@
           <div class="ins-fold-body">
             <div class="neighbor-list">
               ${cachedDetails.cards.slice(0, 8).map((crd) => {
-                const cCol = crd.state === "suspended" ? p.suspDot : (crd.state === "mature" ? p.ramp[4].dot : (crd.state === "young" ? p.ramp[2].dot : p.ramp[0].dot));
                 return `
                   <div class="card-preview-row">
-                    <span class="lg-dot" style="background:${cCol}"></span>
+                    <i class="lg-dot c-${cardState(crd)}"></i>
                     <span class="card-snippet">${escHtml(crd.text)}</span>
                     <span class="card-state-tag">${escHtml(crd.state)}</span>
                     <button class="neighbor-pill" data-browser="${escHtml(crd.query)}" data-tip="Open this exact card in Anki Browser.">&#8599;</button>
@@ -3601,6 +3517,27 @@
     }
   });
 
+  // The first click may close or move what was under the pointer: the second click of a double click
+  // must not press whatever is there now.
+  let firstClickOn = null;
+  const controlKey = (el) => {
+    const c = el.closest?.("button, a, input, select, label, [data-tip]");
+    return c ? c.tagName + c.id + JSON.stringify(c.dataset) : "";
+  };
+  const isStrayClick = (e) => {
+    if (e.detail < 2 || !firstClickOn || firstClickOn.el === e.target) return false;
+    if (firstClickOn.el === canvas) return false; // the map has its own double click
+    return !firstClickOn.key || firstClickOn.key !== controlKey(e.target);
+  };
+  document.addEventListener("click", (e) => {
+    if (isStrayClick(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (e.detail < 2) {
+      firstClickOn = { el: e.target, key: controlKey(e.target) };
+    }
+  }, true);
+
   const justPicked = () => (state.lastClick && Date.now() - state.lastClick.ts < 700 ? state.lastClick.id : null);
   const zoomToTopic = (id) => (state.focusNodeId ? focusTopic(id) : flyToNode(id));
 
@@ -3612,6 +3549,7 @@
     canvas.classList.remove("dragging");
 
     if (wasMoved || e.target !== canvas) return;
+    if (isStrayClick(e)) return;
     if (e.detail > 1 && justPicked()) return; // second half of a double-click: dblclick handles it
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -3648,6 +3586,7 @@
   });
 
   canvas.addEventListener("dblclick", (e) => {
+    if (isStrayClick(e)) return;
     const rect = canvas.getBoundingClientRect();
     const hn = hitNodeScreen(e.clientX - rect.left, e.clientY - rect.top);
     // The first click may already have slid the map, so trust the topic it picked
@@ -3736,6 +3675,7 @@
         };
         requestDraw();
       }
+      showMapHint();
     }
   }
 
@@ -4015,7 +3955,7 @@
         seenTopicIds.add(tp.id);
         topicRows.push({
           node,
-          sub: `${tp.hits} matching ${plural(tp.hits, "note")}${tp.suspended ? ` · ${tp.suspended} susp` : ""}`,
+          sub: `${tp.hits} matching ${plural(tp.hits, "note")}${tp.suspended ? ` · ${tp.suspended} suspended` : ""}`,
         });
       }
     }
@@ -4024,14 +3964,13 @@
       html += `<div class="search-section-hdr">Topics (${topicRows.length})</div>`;
       for (const { node, sub } of topicRows) {
         const path = (node.path || []).slice(0, -1).join(" › ") || "Top Topic";
-        const dotCol = nodeDotColor(node, p);
         html += `
           <button class="search-item" data-kb-row="t:${escHtml(node.id)}" data-jump="${escHtml(node.id)}">
             <div class="search-item-main">
               <div class="search-item-title">${escHtml(node.label)}</div>
               <div class="search-item-path">${escHtml(path)} · ${escHtml(sub)}</div>
             </div>
-            <span class="search-dot" style="background:${dotCol}"></span>
+            ${dotHtml(node, p)}
           </button>
         `;
       }
@@ -4040,15 +3979,13 @@
     if (remote && remote.subtags && remote.subtags.length > 0) {
       html += `<div class="search-section-hdr">Deep Tags (${remote.subtags.length})</div>`;
       for (const st of remote.subtags.slice(0, 6)) {
-        const stCol = st.suspended > 0 ? p.suspDot : "var(--text-soft)";
         html += `
           <div class="search-item" data-kb-row="g:${escHtml(st.query)}" style="padding:5px 7px">
             <button class="neighbor-jump" ${st.node_id ? `data-jump="${escHtml(st.node_id)}"` : `data-browser="${escHtml(st.query)}"`}>
               <div class="search-item-title">${escHtml(st.label)}</div>
-              <div class="search-item-path">${escHtml(st.trail || "Tag")} &middot; ${st.hits} ${plural(st.hits, "note")}${st.suspended ? ` (${st.suspended} susp)` : ""}</div>
+              <div class="search-item-path">${escHtml(st.trail || "Tag")} &middot; ${st.hits} ${plural(st.hits, "note")}${st.suspended ? ` (${st.suspended} suspended)` : ""}</div>
             </button>
             <button class="neighbor-pill" data-browser="${escHtml(st.query)}" data-tip="Open this tag in Anki Browser.">&#8599;</button>
-            <span class="search-dot" style="background:${stCol}"></span>
           </div>
         `;
       }
@@ -4057,14 +3994,13 @@
     if (remote && remote.cards && remote.cards.length > 0) {
       html += `<div class="search-section-hdr">Top Matching Cards (${remote.cards.length})</div>`;
       for (const crd of remote.cards.slice(0, 5)) {
-        const cCol = crd.state === "suspended" ? p.suspDot : (crd.state === "mature" ? p.ramp[4].dot : (crd.state === "young" ? p.ramp[2].dot : p.ramp[0].dot));
         html += `
           <div class="search-item" data-kb-row="c:${escHtml(crd.query)}" style="padding:5px 7px">
             <button class="neighbor-jump" ${crd.node_id ? `data-jump="${escHtml(crd.node_id)}"` : `data-browser="${escHtml(crd.query)}"`}>
               <div class="search-item-path" style="color:var(--text);white-space:normal">${escHtml(crd.text)}</div>
             </button>
             <button class="neighbor-pill" data-browser="${escHtml(crd.query)}" data-tip="Open this exact card in Anki Browser.">&#8599;</button>
-            <span class="search-dot" style="background:${cCol}"></span>
+            <i class="lg-dot c-${cardState(crd)}"></i>
           </div>
         `;
       }
@@ -4339,6 +4275,7 @@
     } else if (typeof prefs.colorblind_mode === "boolean") {
       state.palette = prefs.colorblind_mode ? "colorblind" : "anki";
     }
+    state.mapHint = prefs.map_hint_seen === false;
     if (prefs.deck_mode === "study" || prefs.deck_mode === "practice") state.deckMode = prefs.deck_mode;
     syncDeckUi();
     const prevMode = state.viewMode;
@@ -4565,6 +4502,7 @@
     handleResize();
     buildScene();
     fitCamera(true);
+    showMapHint();
   };
 
   handleResize();

@@ -188,13 +188,14 @@ def inspect_node_in_col(
         return empty
 
     total_notes = len(nids)
-    sample_nids = nids[:3000]
+    previews = set(nids[:3000])  # the text of a few cards is enough; the counts need every note
     notes_map: dict[int, tuple[str, str]] = {}
     cards_rows: list[tuple[int, int, int, int, int, int]] = []
-    for i in range(0, len(sample_nids), 400):
-        chunk = sample_nids[i : i + 400]
+    for i in range(0, len(nids), 400):
+        chunk = nids[i : i + 400]
         ph = ",".join("?" for _ in chunk)
-        for nid, tags_str, flds in col.db.all(f"SELECT id, tags, flds FROM notes WHERE id IN ({ph})", *chunk):
+        text = "flds" if chunk[0] in previews else "''"
+        for nid, tags_str, flds in col.db.all(f"SELECT id, tags, {text} FROM notes WHERE id IN ({ph})", *chunk):
             notes_map[int(nid)] = (tags_str or "", flds or "")
         for cid, nid, did, queue, ivl, lapses in col.db.all(
             f"SELECT id, nid, CASE WHEN odid != 0 THEN odid ELSE did END, {deck_session.HOME_QUEUE_SQL}, ivl, lapses FROM cards WHERE nid IN ({ph})",
@@ -241,7 +242,7 @@ def inspect_node_in_col(
     # Top 15 representative card previews (1 per note, prioritizing suspended then weak)
     seen_preview_nids: set[int] = set()
     for cid, nid, _did, queue, ivl, lapses in cards_rows:
-        if nid in seen_preview_nids or nid not in notes_map:
+        if nid in seen_preview_nids or nid not in previews or nid not in notes_map:
             continue
         seen_preview_nids.add(nid)
         st_name = _card_state_label(queue, ivl)
@@ -338,7 +339,7 @@ def inspect_node_in_col(
                 "label": clean_label(short),
                 "kind": "subdeck",
                 "count": cnt,
-                "query": f"{gap_base} {escape_anki_deck(dname)}",
+                "query": f"{gap_base} {escape_anki_deck(dname)} -{escape_anki_deck(dname + '::*')}",
             })
 
         gap_card_tags_count: collections.Counter[str] = collections.Counter()
@@ -686,6 +687,7 @@ def _load_config(mw: Any) -> dict[str, Any]:
         "theme": "auto",
         "palette": "anki",
         "deck_mode": "practice",
+        "map_hint_seen": False,
         "window_width": 1340,
         "window_height": 860,
     }
@@ -944,6 +946,7 @@ def create_atlas_window(mw: Any) -> Any:
                 "deck_filter": self._deck_filter,
                 "exam_scope": self._exam_scope,
                 "deck_mode": str(self._cfg.get("deck_mode") or "practice"),
+                "map_hint_seen": bool(self._cfg.get("map_hint_seen")),
             }
             self.web.eval(f"window.atlasInitPrefs({json.dumps(prefs)});")
 
@@ -1269,6 +1272,8 @@ def create_atlas_window(mw: Any) -> Any:
                     allowed["theme"] = data["theme"]
                 if "deck_mode" in data and data["deck_mode"] in deck_session.MODES:
                     allowed["deck_mode"] = data["deck_mode"]
+                if "map_hint_seen" in data:
+                    allowed["map_hint_seen"] = bool(data["map_hint_seen"])
                 if "view_mode" in data and data["view_mode"] in ("grid", "2d", "3d"):
                     allowed["view_mode"] = data["view_mode"]
                 if "deck_filter" in data and isinstance(data["deck_filter"], str):
